@@ -16,40 +16,23 @@ Roda como app web do **Google Apps Script** e grava tudo na planilha do Google D
 | **Acordos** | Acordos com pessoas, a pagar ou a receber: parcelas, juros do acordo, multa por atraso, juros de mora pro rata por dia e índice de correção |
 | **Cadastros** | Centros de custo, categorias, contas e cartões. Qualquer lista do sistema também tem a opção **"+ Novo…"** para criar na hora |
 
-## Instalação (uma vez, ~5 minutos)
+## Como funciona
 
-1. Abra a planilha → **Extensões → Apps Script**.
-2. No editor:
-   - Substitua o conteúdo de `Código.gs` pelo de [`src/Code.gs`](src/Code.gs).
-   - **+ → HTML**, nome `Index`, e cole [`src/Index.html`](src/Index.html).
-   - ⚙️ **Configurações do projeto** → marque *"Mostrar arquivo de manifesto appsscript.json"* e cole [`src/appsscript.json`](src/appsscript.json).
-3. Selecione a função `setup` e clique em **Executar**. Autorize o acesso. As abas `FIN_*` são criadas com categorias, centros de custo e cartões iniciais, e o script guarda qual é a planilha (nas propriedades do script, fora do código).
-4. **Implantar → Nova implantação → App da Web**
-   - Executar como: **Usuário que acessa o app da Web**
-   - Quem pode acessar: **Qualquer pessoa com uma Conta do Google**
-5. **Compartilhe a planilha** (botão Compartilhar) com o e-mail de quem também vai usar o sistema, como **Editor**.
-6. Abra o link gerado (`.../exec`), salve nos favoritos e mande o mesmo link para quem vai usar junto. No primeiro acesso cada um autoriza o app uma vez. No celular, dá para "Adicionar à tela inicial".
+Funciona igual ao sistema das fichas:
 
-### Quem tem acesso
+- **Site** (`index.html`): publicado no GitHub Pages em https://christianborges.github.io/financas-pessoais/
+- **API** (`src/Code.gs`): Apps Script vinculado à planilha, implantado como App da Web ("Executar como: Eu", "Quem pode acessar: Qualquer pessoa"). O link `/exec` fica em `API_URL` no `index.html`.
+- **Login**: botão "Entrar com Google". A API confere o login no Google (`CLIENT_ID` do projeto *Financas Pessoais* no Google Cloud) e só responde se o e-mail estiver ativo na aba `FIN_Usuarios`. Para liberar alguém: **Cadastros → Usuários** no sistema. Enquanto o app do Google Cloud estiver em modo "Testando", o e-mail também precisa estar em Google Auth Platform → Público → Usuários de teste.
 
-O acesso ao sistema é o acesso à planilha: só entra quem é **Editor** da planilha. Quem abrir o link sem esse acesso vê a tela "Sem acesso" e não lê nenhum dado.
-Para liberar outra pessoa, compartilhe a planilha com ela. Para tirar o acesso, remova o compartilhamento.
-Cada lançamento guarda quem lançou (`criadoPor`) e quem alterou por último (`alteradoPor`).
+### Atualizar o código
 
-> A cada atualização do código: **Implantar → Gerenciar implantações → ✏️ → Versão: Nova versão**. O link continua o mesmo.
-
-### Alternativa com `clasp` (sincroniza direto do GitHub)
-
-```bash
-npm i -g @google/clasp
-clasp login
-clasp clone <SCRIPT_ID> --rootDir src   # ID em Configurações do projeto
-clasp push && clasp deploy -i <DEPLOYMENT_ID>
-```
+1. Cole o `src/Code.gs` novo no Apps Script da planilha e salve.
+2. **Implantar → Gerenciar implantações → ✏️ → Versão: Nova versão → Implantar.** O link continua o mesmo.
+3. Mudanças no site: basta atualizar o `index.html` no GitHub, e o Pages publica sozinho.
 
 ## Abas criadas
 
-`FIN_CentrosCusto`, `FIN_Categorias`, `FIN_Contas`, `FIN_Lancamentos`, `FIN_Ativos`, `FIN_Rendimentos`, `FIN_Dividas`, `FIN_DividaParcelas`, `FIN_Acordos`, `FIN_AcordoParcelas`.
+`FIN_CentrosCusto`, `FIN_Categorias`, `FIN_Contas`, `FIN_Usuarios`, `FIN_Lancamentos`, `FIN_Ativos`, `FIN_Rendimentos`, `FIN_Dividas`, `FIN_DividaParcelas`, `FIN_Acordos`, `FIN_AcordoParcelas`.
 Dá para editar direto na planilha. Não renomeie as colunas da linha 1 nem a coluna `id`.
 
 ## Regras de cálculo
@@ -66,4 +49,4 @@ Reconhece linhas no formato `data · descrição · valor` (`12/11`, `12 NOV`, `
 
 ## Segurança
 
-Cada pessoa usa o app com a própria conta Google, e só abre quem é Editor da planilha. Nenhum dado financeiro fica no GitHub: o repositório guarda só o código.
+O site é público, mas não contém dados. A API só devolve dados para um login Google verificado de um e-mail autorizado em `FIN_Usuarios`. Nenhum dado financeiro fica no GitHub: o repositório guarda só o código.
