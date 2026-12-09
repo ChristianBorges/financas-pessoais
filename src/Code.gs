@@ -6,8 +6,12 @@
 
 const PREFIX = 'FIN_';
 
-// Quem pode usar o sistema: quem tiver acesso de EDITOR à planilha.
-// Para liberar alguém, compartilhe a planilha com o e-mail da pessoa (Editor).
+// ID de cliente OAuth do Google (Google Cloud > APIs e serviços > Credenciais).
+// Não é segredo: é o mesmo que o site usa para mostrar o botão "Entrar com Google".
+const CLIENT_ID = '1078599081337-2h2mv47bdj2mf0jtl90mdkfgf89u8p71.apps.googleusercontent.com';
+
+// Quem pode usar o sistema: os e-mails ativos da aba FIN_Usuarios.
+// O setup cadastra o dono da planilha; os demais são liberados pela tela Cadastros > Usuários.
 
 // Estrutura das abas. A ordem das colunas é a ordem gravada na planilha.
 // Colunas novas podem ser adicionadas no final: o setup acrescenta sem apagar dados.
@@ -27,7 +31,8 @@ const SCHEMA = {
     'saldoDevedor', 'status', 'dataPagamento', 'valorPago', 'amortizacaoExtra', 'obs'],
   Acordos: ['id', 'pessoa', 'direcao', 'descricao', 'valorTotal', 'nParcelas', 'dataPrimeira', 'periodicidade',
     'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'correcao', 'centroCustoId', 'status', 'obs'],
-  AcordoParcelas: ['id', 'acordoId', 'numero', 'vencimento', 'valor', 'status', 'dataPagamento', 'valorPago', 'obs']
+  AcordoParcelas: ['id', 'acordoId', 'numero', 'vencimento', 'valor', 'status', 'dataPagamento', 'valorPago', 'obs'],
+  Usuarios: ['id', 'email', 'nome', 'ativo']
 };
 
 const NUMERIC = ['valor', 'parcelaAtual', 'parcelaTotal', 'valorInvestido', 'valorAtual', 'saldo', 'aporte',
@@ -35,22 +40,72 @@ const NUMERIC = ['valor', 'parcelaAtual', 'parcelaTotal', 'valorInvestido', 'val
   'amortizacao', 'juros', 'outros', 'saldoDevedor', 'valorPago', 'amortizacaoExtra', 'valorTotal',
   'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'diaFechamento', 'diaVencimento', 'limite'];
 
-// ---------------------------------------------------------------- Web app
+// ---------------------------------------------------------------- API (site no GitHub Pages)
+// O site manda um POST com { acao, token, args }. O token é o login do Google da pessoa;
+// a API confere o login no Google e só responde se o e-mail estiver em FIN_Usuarios.
+
+let USUARIO_ATUAL = '';
 
 function doGet() {
+  return json_({ ok: true, dados: { servico: 'Finanças Pessoais', status: 'no ar' } });
+}
+
+function doPost(e) {
   try {
-    ss_().getName(); // falha se a pessoa não tiver acesso à planilha
-  } catch (e) {
-    return HtmlService.createHtmlOutput(
-      '<div style="font-family:-apple-system,Segoe UI,sans-serif;max-width:480px;margin:15vh auto;text-align:center;color:#333">' +
-      '<h2>Sem acesso</h2><p>A conta <b>' + (usuario_() || 'atual') + '</b> não tem acesso à planilha de finanças.</p>' +
-      '<p style="color:#888">Peça para o dono compartilhar a planilha com este e-mail como Editor.</p></div>')
-      .setTitle('Finanças Pessoais');
+    const req = JSON.parse((e && e.postData && e.postData.contents) || '{}');
+    if (req.acao === 'config') return json_({ ok: true, dados: { clientId: CLIENT_ID } });
+    const email = verificarLogin_(req.token);
+    USUARIO_ATUAL = email;
+    const args = req.args || [];
+    let dados;
+    if (req.acao === 'getAll') dados = getAll_();
+    else if (req.acao === 'batch') dados = batch_(args[0]);
+    else throw new Error('Ação desconhecida: ' + req.acao);
+    return json_({ ok: true, dados: dados });
+  } catch (err) {
+    const auth = err && err.codigo === 'AUTH';
+    return json_({ ok: false, codigo: auth ? 'AUTH' : 'ERRO', erro: String(err && err.message || err) });
   }
-  return HtmlService.createHtmlOutputFromFile('Index')
-    .setTitle('Finanças Pessoais')
-    .addMetaTag('viewport', 'width=device-width, initial-scale=1')
-    .setFaviconUrl('https://www.gstatic.com/images/branding/product/1x/sheets_2020q4_48dp.png');
+}
+
+// Rode uma vez pelo editor para autorizar a conferência do login no Google.
+function autorizar() {
+  UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=teste', { muteHttpExceptions: true });
+  return setup();
+}
+
+function json_(o) {
+  return ContentService.createTextOutput(JSON.stringify(o)).setMimeType(ContentService.MimeType.JSON);
+}
+
+function erroAuth_(msg) { const e = new Error(msg); e.codigo = 'AUTH'; return e; }
+
+function verificarLogin_(token) {
+  if (!token) throw erroAuth_('Entre com sua conta Google.');
+  if (!CLIENT_ID) throw new Error('CLIENT_ID não configurado no Code.gs.');
+  const cache = CacheService.getScriptCache();
+  const chave = 'tk_' + Utilities.base64EncodeWebSafe(Utilities.computeDigest(Utilities.DigestAlgorithm.SHA_256, token)).slice(0, 40);
+  let email = cache.get(chave);
+  if (!email) {
+    const r = UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=' + encodeURIComponent(token), { muteHttpExceptions: true });
+    if (r.getResponseCode() !== 200) throw erroAuth_('Sessão expirada. Entre de novo.');
+    const info = JSON.parse(r.getContentText());
+    if (info.aud !== CLIENT_ID) throw erroAuth_('Login de outro aplicativo.');
+    if (String(info.email_verified) !== 'true') throw erroAuth_('E-mail do Google não verificado.');
+    const restante = Number(info.exp) - Math.floor(Date.now() / 1000);
+    if (!(restante > 0)) throw erroAuth_('Sessão expirada. Entre de novo.');
+    email = String(info.email).toLowerCase();
+    cache.put(chave, email, Math.max(1, Math.min(restante, 3000)));
+  }
+  const permitidos = readTable_('Usuarios')
+    .filter(function (u) { return u.ativo !== false && String(u.ativo).toUpperCase() !== 'FALSE'; })
+    .map(function (u) { return String(u.email).trim().toLowerCase(); });
+  if (permitidos.indexOf(email) < 0) {
+    const e = new Error('A conta ' + email + ' não tem acesso. Peça para liberar em Cadastros > Usuários.');
+    e.codigo = 'SEM_ACESSO';
+    throw e;
+  }
+  return email;
 }
 
 // Menu dentro da planilha (só aparece se o script estiver vinculado a ela)
@@ -79,7 +134,8 @@ function ss_() {
 }
 
 function usuario_() {
-  try { return Session.getActiveUser().getEmail() || ''; } catch (e) { return ''; }
+  if (USUARIO_ATUAL) return USUARIO_ATUAL;
+  try { return Session.getEffectiveUser().getEmail() || ''; } catch (e) { return ''; }
 }
 
 function setup() {
@@ -108,6 +164,10 @@ function setup() {
 }
 
 function seedDefaults_() {
+  if (readTable_('Usuarios').length === 0) {
+    const dono = usuario_();
+    if (dono) saveMany_('Usuarios', [{ email: dono.toLowerCase(), nome: 'Dono da planilha', ativo: true }]);
+  }
   if (readTable_('Categorias').length === 0) {
     const desp = ['Alimentação', 'Mercado', 'Restaurantes/Delivery', 'Transporte', 'Combustível', 'Moradia',
       'Condomínio', 'Energia/Água/Gás', 'Internet/Telefone', 'Saúde', 'Educação', 'Lazer', 'Viagens',
@@ -238,27 +298,23 @@ function withLock_(fn) {
   try { return fn(); } finally { lock.releaseLock(); }
 }
 
-// ---------------------------------------------------------------- API chamada pela interface
+// ---------------------------------------------------------------- Dados
 
-function api_getAll() {
+function getAll_() {
   const out = {};
   Object.keys(SCHEMA).forEach(function (name) { out[name] = readTable_(name); });
-  out._meta = { planilha: ss_().getUrl(), hoje: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'), usuario: usuario_() };
-  return JSON.stringify(out);
+  out._meta = { hoje: Utilities.formatDate(new Date(), Session.getScriptTimeZone(), 'yyyy-MM-dd'), usuario: USUARIO_ATUAL };
+  return out;
 }
 
-/**
- * Executa um lote de operações de uma vez:
- * ops = [{ table, save: [obj...] }, { table, del: [id...] }]
- */
-function api_batch(opsJson) {
-  const ops = JSON.parse(opsJson);
+/** ops = [{ table, save: [obj...] }, { table, del: [id...] }] */
+function batch_(ops) {
   return withLock_(function () {
     const result = [];
-    ops.forEach(function (op) {
-      if (op.save && op.save.length) result.push({ table: op.table, saved: saveMany_(op.table, op.save) });
+    (ops || []).forEach(function (op) {
+      if (op.save && op.save.length) result.push({ table: op.table, saved: saveMany_(op.table, op.save).length });
       if (op.del && op.del.length) result.push({ table: op.table, deleted: deleteMany_(op.table, op.del) });
     });
-    return JSON.stringify(result);
+    return result;
   });
 }
