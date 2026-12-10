@@ -123,7 +123,7 @@ tr.late td{background:#fff8f7}
    Sem API_URL configurado, roda em modo demonstração (dados fictícios).
    ====================================================================== */
 const IS_API = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(API_URL);
-const TABLES = ['CentrosCusto','Categorias','Contas','Lancamentos','Ativos','Avaliacoes','Rendimentos','Dividas','DividaParcelas','Acordos','AcordoParcelas','Usuarios'];
+const TABLES = ['CentrosCusto','Categorias','Contas','Lancamentos','Ativos','Avaliacoes','Indices','Rendimentos','Dividas','DividaParcelas','Acordos','AcordoParcelas','Usuarios'];
 let DB = {}; TABLES.forEach(t => DB[t] = []);
 
 let TOKEN = '';
@@ -389,10 +389,43 @@ function mesesEntre(d1, d2){
 /* Valor atual = última avaliação (manual, rendimentos ou valor inicial), corrigida pela taxa mensal do bem,
    + melhorias feitas depois (corrigidas também) + pagamentos depois (só se o bem não tiver dívida vinculada,
    porque aí a parcela reduz a dívida em vez de aumentar o valor). Manutenção nunca soma no valor. */
+/* ---- correção por índice (IPCA, IGP-M, CDI…) ou % manual ---- */
+const INDICES = ['IPCA','INPC','IGP-M','IGP-DI','INCC-DI','INCC-M','CDI','Selic'];
+const INDICE_DESC = {'IPCA':'inflação oficial (IBGE)','INPC':'inflação famílias de menor renda','IGP-M':'aluguéis e contratos (FGV)','IGP-DI':'preços gerais (FGV)','INCC-DI':'custo da construção (FGV)','INCC-M':'custo da construção, mercado (FGV)','CDI':'renda fixa / CDB','Selic':'Tesouro Selic'};
+let _idxRef = null, _idxMap = {};
+function idxMap(){
+  if (_idxRef !== DB.Indices){ _idxRef = DB.Indices; _idxMap = {}; DB.Indices.forEach(r => { (_idxMap[r.indice] = _idxMap[r.indice] || {})[String(r.mes).slice(0,7)] = num(r.valor); }); }
+  return _idxMap;
+}
+function ultimoMesIndice(ind){ const m = idxMap()[ind]; return m ? Object.keys(m).sort().pop() : ''; }
+const proxMes = ym => { let [y,m] = ym.split('-').map(Number); m++; if (m > 12){ m = 1; y++; } return `${y}-${pad(m)}`; };
+function modoCorrecao(a){ if (INDICES.includes(a.indice)) return a.indice; if (a.indice === 'Manual' || (!a.indice && num(a.taxaMensal))) return 'Manual'; return ''; }
+/* fator de correção de um valor da data d até 'ate'. Índice: aplica a variação de cada mês, do mês da data até o mês
+   anterior a 'ate', parando no último índice já divulgado. Manual: taxa fixa por mês cheio. */
+function fatorCorr(a, d, ate){
+  const modo = modoCorrecao(a);
+  if (!modo || !d) return {f:1, ate:''};
+  if (modo === 'Manual') return {f: Math.pow(1 + num(a.taxaMensal)/100, mesesEntre(d, ate)), ate: ''};
+  const m = idxMap()[modo] || {}, last = ultimoMesIndice(modo), fim = String(ate).slice(0,7);
+  const pctI = a.indicePct === '' || a.indicePct == null ? 1 : num(a.indicePct)/100;
+  const extra = num(a.taxaExtraAno) ? Math.pow(1 + num(a.taxaExtraAno)/100, 1/12) - 1 : 0;
+  let f = 1, ym = String(d).slice(0,7), aplicado = '';
+  for (let k = 0; k < 600 && ym < fim && last && ym <= last; k++, ym = proxMes(ym)){
+    f *= 1 + (num(m[ym]) / 100) * pctI + extra; aplicado = ym;
+  }
+  return {f, ate: aplicado};
+}
+const nShort = x => String(Math.round(num(x)*100)/100).replace('.', ',');
+function correcaoLabel(a){
+  const modo = modoCorrecao(a);
+  if (!modo) return '';
+  if (modo === 'Manual'){ const t = num(a.taxaMensal); return `${t>0?'+':''}${nShort(t)}% a.m.`; }
+  const p = a.indicePct === '' || a.indicePct == null ? 100 : num(a.indicePct);
+  return `${p !== 100 ? nShort(p) + '% do ' : ''}${modo}${num(a.taxaExtraAno) ? ' + ' + nShort(a.taxaExtraAno) + '% a.a.' : ''}`;
+}
 function ativoValor(a, ate){
   ate = ate || todayISO();
-  const t = num(a.taxaMensal) / 100;
-  const corr = (v, d) => t ? v * Math.pow(1 + t, mesesEntre(d, ate)) : v;
+  const corr = (v, d) => v * fatorCorr(a, d, ate).f;
   const div = temDividaBem(a.id), base = num(a.valorAtual);
   let val, desde;
   if (base){ desde = a.dataAvaliacao || a.dataAquisicao || ''; val = corr(base, desde); }
@@ -929,6 +962,14 @@ async function baixarLanc(id){ await commit([{table:'Lancamentos', save:[{id, st
 /* ======================================================================
    PATRIMÔNIO
    ====================================================================== */
+const CORR_FIELDS = [
+  {k:'indice', l:'Correção do valor', t:'select', opts:['Nenhuma', ...INDICES, 'Manual'], help:'índice atualizado todo mês pelo Banco Central · Manual = tu define a % por mês'},
+  {k:'taxaMensal', l:'Variação manual (% ao mês)', t:'num', help:'só para "Manual". Positivo valoriza, negativo deprecia. Ex.: carro −0,8'},
+  {k:'indicePct', l:'% do índice', t:'num', help:'padrão 100. Ex.: CDB a 110% do CDI'},
+  {k:'taxaExtraAno', l:'+ taxa fixa (% ao ano)', t:'num', help:'opcional. Ex.: Tesouro IPCA + 6'},
+];
+const corrValue = a => ({indice: modoCorrecao(a) || 'Nenhuma', taxaMensal: a.taxaMensal, indicePct: a.indicePct === '' || a.indicePct == null ? 100 : a.indicePct, taxaExtraAno: a.taxaExtraAno});
+function corrSave(o){ if (o.indice === 'Nenhuma') o.indice = ''; if (o.indice !== 'Manual') o.taxaMensal = ''; if (num(o.indicePct) === 100) o.indicePct = ''; return o; }
 const TIPOS_ATIVO = ['Imóvel','Veículo','Investimento','Bem de casa','Participação/Empresa','Outro'];
 function vPatr(){
   let as = DB.Ativos.filter(isOn);
@@ -938,15 +979,33 @@ function vPatr(){
   const gastoBtn = a => `novoGastoBem('${a.id}')`;
   return `
   <div class="row" style="margin-bottom:14px"><div><h1>Patrimônio</h1><p class="sub" style="margin:0">Quanto já foi investido em cada bem, quanto vale hoje e quanto ainda deve dele.</p></div><div class="sp"></div>
-    <button onclick="lancarRendimentos()">Rendimentos do mês</button><button onclick="atualizarValores()">Atualizar valores</button><button class="pri" onclick="editAtivo()">+ Novo item</button></div>
+    <button onclick="verIndices()">Índices</button><button onclick="lancarRendimentos()">Rendimentos do mês</button><button onclick="atualizarValores()">Atualizar valores</button><button class="pri" onclick="editAtivo()">+ Novo item</button></div>
   <div class="grid g4" style="margin-bottom:14px">${TIPOS_ATIVO.filter(t => as.some(a => a.tipo === t)).map(t => `<div class="card tile" style="cursor:pointer;${S.patrTipo===t?'outline:2px solid var(--acc)':''}" onclick="S.patrTipo=S.patrTipo==='${t}'?'':'${t}';render()"><div class="lbl">${t}</div><div class="val">${brl(tot(t))}</div><div class="hint">${as.filter(a=>a.tipo===t).length} itens</div></div>`).join('') || '<div class="card empty">Cadastre teu primeiro bem ou investimento</div>'}</div>
   <div class="kpis card" style="margin-bottom:12px"><div><span>${S.patrTipo||'Todos'} · investido</span><b>${brl(inv)}</b></div><div><span>Valor atual</span><b>${brl(at)}</b></div><div><span>Ainda deve</span><b class="${dv?'neg':''}">${brl(dv)}</b></div><div><span>É teu (valor − dívida)</span><b class="pos">${brl(at-dv)}</b></div></div>
   <div class="tbl"><table><thead><tr><th>Item</th><th>Tipo</th><th class="n">Investido</th><th class="n">Valor atual</th><th class="n">Ainda deve</th><th class="n">É teu</th><th class="n">Variação</th><th></th></tr></thead><tbody>
-  ${list.length ? list.sort((a,b) => ativoValor(b)-ativoValor(a)).map(a => { const v = ativoValor(a), i = ativoInvestido(a), d = dividaDoBem(a.id), tx = num(a.taxaMensal);
-    const sub = [a.local ? esc(a.local) : '', a.dataAvaliacao && num(a.valorAtual) ? 'avaliado em ' + dBR(a.dataAvaliacao) : '', tx ? `${tx>0?'+':''}${nfmt(tx)}% a.m.` : ''].filter(Boolean).join(' · ');
+  ${list.length ? list.sort((a,b) => ativoValor(b)-ativoValor(a)).map(a => { const v = ativoValor(a), i = ativoInvestido(a), d = dividaDoBem(a.id), cl = correcaoLabel(a), fc = fatorCorr(a, num(a.valorAtual) ? a.dataAvaliacao : a.dataAquisicao, todayISO());
+    const sub = [a.local ? esc(a.local) : '', a.dataAvaliacao && num(a.valorAtual) ? 'avaliado em ' + dBR(a.dataAvaliacao) : '', cl ? esc(cl) + (fc.ate ? ' até ' + ymBR(fc.ate) : '') : ''].filter(Boolean).join(' · ');
     return `<tr><td><b>${esc(a.nome)}</b>${sub?`<div class="small muted">${sub}</div>`:''}</td><td>${esc(a.tipo)}</td><td class="n">${brl(i)}</td><td class="n"><b>${brl(v)}</b></td><td class="n ${d?'neg':'muted'}">${d?brl(d):'—'}</td><td class="n pos">${brl(v-d)}</td><td class="n ${v-i>=0?'pos':'neg'}">${i?pct((v/i-1)*100):''}</td><td class="n" style="white-space:nowrap"><button class="ghost sm" onclick="${gastoBtn(a)}">+ Gasto</button><button class="ghost sm" onclick="atualizarValor('${a.id}')">Valor</button><button class="ghost sm" onclick="histAtivo('${a.id}')">Detalhes</button><button class="ghost sm" onclick="editAtivo('${a.id}')">Editar</button></td></tr>`; }).join('') : `<tr><td colspan="8" class="empty">Nenhum item</td></tr>`}
   </tbody></table></div>
-  <p class="small muted">Investido = valor inicial + pagamentos, melhorias e reparos lançados no bem. Valor atual = última avaliação corrigida pela taxa do bem + melhorias (e pagamentos, se o bem não tiver dívida vinculada). Reparos não aumentam o valor.</p>`;
+  <p class="small muted">Investido = valor inicial + pagamentos, melhorias e reparos lançados no bem. Valor atual = última avaliação corrigida pelo índice escolhido (atualizado todo mês pelo Banco Central) ou pela % manual + melhorias (e pagamentos, se o bem não tiver dívida vinculada). Reparos não aumentam o valor.</p>`;
+}
+function verIndices(){
+  const meses = [...new Set(DB.Indices.map(r => String(r.mes).slice(0,7)))].sort().slice(-12).reverse();
+  const m = idxMap();
+  const acum = ind => { const ks = Object.keys(m[ind]||{}).sort().slice(-12); return ks.length ? (ks.reduce((f,k) => f * (1 + m[ind][k]/100), 1) - 1) * 100 : null; };
+  const w = openModal(`<h3>Índices de correção</h3><p class="small muted" style="margin-top:-8px">Variação % mensal, do Banco Central (SGS). O sistema busca os novos índices sozinho uma vez por dia, quando alguém abre o site.</p>
+  ${meses.length ? `<div class="tbl"><table><thead><tr><th>Mês</th>${INDICES.map(i => `<th class="n" title="${esc(INDICE_DESC[i])}">${i}</th>`).join('')}</tr></thead><tbody>
+  <tr><td><b>12 meses</b></td>${INDICES.map(i => { const v = acum(i); return `<td class="n"><b>${v==null?'—':pct(v)}</b></td>`; }).join('')}</tr>
+  ${meses.map(ym => `<tr><td>${ymBR(ym)}</td>${INDICES.map(i => { const v = (m[i]||{})[ym]; return `<td class="n ${v<0?'neg':''}">${v==null?'—':pct(v)}</td>`; }).join('')}</tr>`).join('')}
+  </tbody></table></div>` : '<div class="empty">Nenhum índice carregado ainda. Clique em "Atualizar agora".</div>'}
+  <div class="mfoot"><button data-a="2">Atualizar agora</button><button class="pri" data-a="1">Fechar</button></div>`, {wide:true});
+  w.querySelector('[data-a="1"]').onclick = () => closeModal(w);
+  w.querySelector('[data-a="2"]').onclick = async () => {
+    if (!IS_API){ toast('No modo demonstração os índices são fictícios'); return; }
+    showLoading(true, 'Buscando índices no Banco Central…');
+    try { DB.Indices = await srv('atualizarIndices'); } catch(e){ alertModal('Erro', e.message || String(e)); } finally { showLoading(false); }
+    closeModal(w); render(); verIndices();
+  };
 }
 function novoGastoBem(id, tipo){
   const a = byId('Ativos', id);
@@ -964,33 +1023,35 @@ function salvarAvaliacoes(itens){
 }
 function atualizarValor(id){
   const a = byId('Ativos', id);
-  formModal({title:`Atualizar valor · ${a.nome}`, value:{valor: ativoValor(a), data: todayISO(), taxaMensal: a.taxaMensal},
-    extraHtml:`<p class="small muted" style="margin-top:12px">Valor calculado hoje: <b>${brl(ativoValor(a))}</b>. Informe o valor real (FIPE, avaliação, extrato). Ele vira a nova base: a taxa passa a corrigir a partir dele.</p>`,
+  formModal({title:`Atualizar valor · ${a.nome}`, value:Object.assign({valor: ativoValor(a), data: todayISO()}, corrValue(a)),
+    extraHtml:`<p class="small muted" style="margin-top:12px">Valor calculado hoje: <b>${brl(ativoValor(a))}</b>${correcaoLabel(a)?' ('+esc(correcaoLabel(a))+')':''}. Informe o valor real (FIPE, avaliação, extrato): ele vira a nova base e a correção continua a partir dele.</p>`,
     fields:[
       {k:'valor', l:'Quanto vale (R$)', t:'money', req:true},
       {k:'data', l:'Data da avaliação', t:'date', req:true},
-      {k:'taxaMensal', l:'Correção automática (% ao mês)', t:'num', help:'positivo valoriza, negativo deprecia. Ex.: carro −0,8 · imóvel 0,4 · vazio = sem correção'},
+      ...CORR_FIELDS,
       {k:'obs', l:'Fonte / observação', full:true, ph:'Ex.: tabela FIPE, avaliação do corretor'},
     ], onSave: async o => {
-      if (String(o.taxaMensal) !== String(a.taxaMensal)) await commit([{table:'Ativos', save:[{id, taxaMensal:o.taxaMensal}]}]);
+      corrSave(o);
+      await commit([{table:'Ativos', save:[{id, indice:o.indice, taxaMensal:o.taxaMensal, indicePct:o.indicePct, taxaExtraAno:o.taxaExtraAno}]}]);
       await salvarAvaliacoes([{ativoId:id, data:o.data, valor:num(o.valor), obs:o.obs}]); toast('Valor atualizado'); render();
     }});
 }
 function atualizarValores(){
   const as = DB.Ativos.filter(isOn).sort((x,y) => (x.tipo||'').localeCompare(y.tipo||'') || x.nome.localeCompare(y.nome));
   if (!as.length){ alertModal('Sem bens', 'Cadastre teus bens primeiro.'); return; }
-  const w = openModal(`<h3>Atualizar valores dos bens</h3><p class="small muted" style="margin-top:-8px">Preencha só os que quiser atualizar. O valor informado vira a nova base e a taxa de cada bem corrige a partir dele.</p>
+  const w = openModal(`<h3>Atualizar valores dos bens</h3><p class="small muted" style="margin-top:-8px">Preencha só os valores que quiser atualizar. O valor informado vira a nova base e a correção (índice ou % manual) continua a partir dele. Para "% do índice" e taxa fixa, use Editar no bem.</p>
   <div class="row" style="margin-bottom:10px"><label class="small">Data da avaliação <input type="date" id="avData" value="${todayISO()}"></label></div>
-  <div class="tbl"><table><thead><tr><th>Bem</th><th>Tipo</th><th class="n">Última avaliação</th><th class="n">Valor calculado hoje</th><th class="n">Taxa % a.m.</th><th class="n">Novo valor</th></tr></thead><tbody>
-  ${as.map(a => `<tr data-id="${a.id}"><td>${esc(a.nome)}</td><td class="small">${esc(a.tipo)}</td><td class="n small">${num(a.valorAtual)?brl(a.valorAtual)+'<br>'+dBR(a.dataAvaliacao):'—'}</td><td class="n">${brl(ativoValor(a))}</td><td class="n"><input class="tx" value="${a.taxaMensal===''||a.taxaMensal==null?'':nfmt(a.taxaMensal)}" style="width:70px;text-align:right" inputmode="decimal"></td><td class="n"><input class="nv" style="width:120px;text-align:right" inputmode="decimal"></td></tr>`).join('')}
+  <div class="tbl"><table><thead><tr><th>Bem</th><th>Tipo</th><th class="n">Última avaliação</th><th class="n">Valor calculado hoje</th><th>Correção</th><th class="n">% a.m. (manual)</th><th class="n">Novo valor</th></tr></thead><tbody>
+  ${as.map(a => `<tr data-id="${a.id}"><td>${esc(a.nome)}</td><td class="small">${esc(a.tipo)}</td><td class="n small">${num(a.valorAtual)?brl(a.valorAtual)+'<br>'+dBR(a.dataAvaliacao):'—'}</td><td class="n">${brl(ativoValor(a))}</td><td><select class="ix">${['Nenhuma', ...INDICES, 'Manual'].map(o => `<option ${o===(modoCorrecao(a)||'Nenhuma')?'selected':''}>${o}</option>`).join('')}</select></td><td class="n"><input class="tx" value="${modoCorrecao(a)==='Manual'?nfmt(a.taxaMensal):''}" style="width:70px;text-align:right" inputmode="decimal"></td><td class="n"><input class="nv" style="width:120px;text-align:right" inputmode="decimal"></td></tr>`).join('')}
   </tbody></table></div><div class="mfoot"><button data-a="0">Cancelar</button><button class="pri" data-a="1">Salvar</button></div>`, {wide:true});
   w.querySelector('[data-a="0"]').onclick = () => closeModal(w);
   w.querySelector('[data-a="1"]').onclick = async () => {
     const data = w.querySelector('#avData').value || todayISO(), itens = [], tx = [];
     w.querySelectorAll('tr[data-id]').forEach(tr => {
       const id = tr.dataset.id, a = byId('Ativos', id), nv = tr.querySelector('.nv').value.trim(), t = tr.querySelector('.tx').value.trim();
-      const tn = t === '' ? '' : num(t);
-      if (String(tn) !== String(a.taxaMensal === undefined || a.taxaMensal === null ? '' : a.taxaMensal)) tx.push({id, taxaMensal:tn});
+      let ix = tr.querySelector('.ix').value; ix = ix === 'Nenhuma' ? '' : ix;
+      const tn = ix === 'Manual' ? (t === '' ? '' : num(t)) : '';
+      if (ix !== (modoCorrecao(a) || '') || (ix === 'Manual' && String(tn) !== String(num(a.taxaMensal)))) tx.push({id, indice:ix, taxaMensal:tn});
       if (nv !== '') itens.push({ativoId:id, data, valor:num(nv)});
     });
     if (tx.length) await commit([{table:'Ativos', save:tx}]);
@@ -999,7 +1060,8 @@ function atualizarValores(){
   };
 }
 function editAtivo(id){
-  const a = id ? byId('Ativos', id) : {tipo: S.patrTipo || 'Investimento', ativo:true, dataAquisicao: todayISO(), dataAvaliacao: todayISO()};
+  const a0 = id ? byId('Ativos', id) : {tipo: S.patrTipo || 'Investimento', ativo:true, dataAquisicao: todayISO(), dataAvaliacao: todayISO()};
+  const a = Object.assign({}, a0, corrValue(a0));
   const w = formModal({title: id ? 'Editar item' : 'Novo bem / investimento', value:a, fields:[
     {k:'nome', l:'Nome', req:true, full:true, ph:'Ex.: Apartamento Centro, Tesouro IPCA 2035, Geladeira…'},
     {k:'tipo', l:'Tipo', t:'select', opts:TIPOS_ATIVO},
@@ -1009,10 +1071,10 @@ function editAtivo(id){
     {k:'valorInvestido', l:'Valor já pago antes (R$)', t:'money', help:'entrada ou o que já tinha pago antes de usar o sistema; os pagamentos lançados somam sozinhos'},
     {k:'valorAtual', l:'Quanto vale hoje (R$)', t:'money', help:'vazio = vale o total pago'},
     {k:'dataAvaliacao', l:'Data da avaliação', t:'date', help:'para atualizar depois e guardar histórico, use o botão "Valor" na lista'},
-    {k:'taxaMensal', l:'Correção automática (% ao mês)', t:'num', help:'positivo valoriza, negativo deprecia. Ex.: carro −0,8 · imóvel 0,4'},
+    ...CORR_FIELDS,
     {k:'ativo', l:'Situação', t:'check', cl:'ativo (desmarque se vendeu/baixou)'},
     {k:'obs', l:'Observação', t:'textarea', full:true},
-  ], onSave: async o => { o.id = id || uid(); await commit([{table:'Ativos', save:[o]}]); toast('Salvo'); render(); },
+  ], onSave: async o => { o.id = id || uid(); corrSave(o); await commit([{table:'Ativos', save:[o]}]); toast('Salvo'); render(); },
   extraHtml: id ? `<div style="margin-top:12px"><button class="danger sm" id="delA">Excluir item</button></div>` : ''});
   if (id) w.querySelector('#delA').onclick = async () => { if (await confirmModal('Excluir', 'Excluir este item e o histórico de rendimentos?')){ await commit([{table:'Ativos', del:[id]}, {table:'Rendimentos', del: DB.Rendimentos.filter(r => r.ativoId === id).map(r => r.id)}, {table:'Avaliacoes', del: DB.Avaliacoes.filter(r => r.ativoId === id).map(r => r.id)}]); closeModal(w); render(); } };
 }
@@ -1047,7 +1109,7 @@ function histAtivo(id){
   const v = ativoValor(a), d = dividaDoBem(id);
   const w = openModal(`<h3>${esc(a.nome)}</h3>
   <div class="kpis" style="margin-bottom:12px"><div><span>Valor inicial</span><b>${brl(a.valorInvestido)}</b></div><div><span>Pagamentos</span><b>${brl(aportesBem(id,'','Pagamento'))}</b></div><div><span>Melhorias</span><b>${brl(aportesBem(id,'','Melhoria'))}</b></div><div><span>Manutenção</span><b>${brl(aportesBem(id,'','Manutenção'))}</b></div><div><span>Total investido</span><b>${brl(ativoInvestido(a))}</b></div></div>
-  <div class="kpis" style="margin-bottom:12px"><div><span>Valor atual</span><b>${brl(v)}</b></div><div><span>Correção</span><b>${num(a.taxaMensal)?(num(a.taxaMensal)>0?'+':'')+nfmt(a.taxaMensal)+'% a.m.':'—'}</b></div><div><span>Ainda deve</span><b class="${d?'neg':''}">${brl(d)}</b></div><div><span>É teu</span><b class="pos">${brl(v-d)}</b></div>${rs.length?`<div><span>Rendimentos</span><b class="${totR>=0?'pos':'neg'}">${brl(totR)}</b></div>`:''}</div>
+  <div class="kpis" style="margin-bottom:12px"><div><span>Valor atual</span><b>${brl(v)}</b></div><div><span>Correção</span><b>${esc(correcaoLabel(a))||'—'}</b></div><div><span>Ainda deve</span><b class="${d?'neg':''}">${brl(d)}</b></div><div><span>É teu</span><b class="pos">${brl(v-d)}</b></div>${rs.length?`<div><span>Rendimentos</span><b class="${totR>=0?'pos':'neg'}">${brl(totR)}</b></div>`:''}</div>
   ${dvs.length||acs.length ? `<p class="small">Dívidas vinculadas: ${dvs.map(x => `${esc(x.nome)} (saldo ${brl(dividaResumo(x).saldo)})`).concat(acs.map(x => `acordo com ${esc(x.pessoa)} (em aberto ${brl(acordoResumo(x).aberto)})`)).join(' · ')}</p>` : ''}
   <div class="row" style="margin-top:14px"><h2 style="margin:0">Gastos no bem</h2><div class="sp"></div><button class="sm" data-g="Pagamento">+ Pagamento</button><button class="sm" data-g="Melhoria">+ Melhoria</button><button class="sm" data-g="Manutenção">+ Reparo</button></div>
   ${gs.length ? `<div class="tbl" style="max-height:240px;margin:8px 0 14px"><table><thead><tr><th>Data</th><th>Tipo</th><th>Descrição</th><th class="n">Valor</th><th>Status</th></tr></thead><tbody>${gs.map(l => `<tr><td>${dBR(l.data)}</td><td class="small">${esc(APORTE_LBL[aporteTipo(l)])}</td><td>${esc(l.descricao)}${num(l.parcelaTotal)>1?` <span class="pill gold">${l.parcelaAtual}/${l.parcelaTotal}</span>`:''}</td><td class="n">${brl(l.valor)}</td><td>${l.status==='Previsto'?'<span class="pill warn">Previsto</span>':'<span class="pill good">Pago</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty" style="padding:14px">Nenhum gasto lançado neste bem</div>'}
@@ -1304,6 +1366,12 @@ function editCad(t, id){
    MODO DEMO (fora do Apps Script) — dados fictícios só para testar a tela
    ====================================================================== */
 function demoSeed(){
+  { // índices fictícios para o modo demonstração
+    const base = {IPCA:0.38,INPC:0.36,'IGP-M':0.30,'IGP-DI':0.28,'INCC-DI':0.45,'INCC-M':0.47,CDI:0.95,Selic:0.95};
+    const now = new Date(); DB.Indices = [];
+    for (let k = 36; k >= 2; k--){ const d = new Date(now.getFullYear(), now.getMonth() - k, 1); const ym = `${d.getFullYear()}-${pad(d.getMonth()+1)}`;
+      Object.entries(base).forEach(([i,v]) => DB.Indices.push({id:i+'_'+ym, indice:i, mes:ym, valor: Math.round((v + Math.sin(k*1.7 + i.length) * 0.2) * 100) / 100})); }
+  }
   const id = uid;
   const cc = n => ({id:id(), nome:n, tipo:'Pessoal', ativo:true});
   DB.CentrosCusto = [cc('Pessoal'), cc('Casa'), cc('Carro'), cc('Apto Centro (aluguel)')];
