@@ -25,6 +25,7 @@ const SCHEMA = {
   Ativos: ['id', 'nome', 'tipo', 'centroCustoId', 'local', 'dataAquisicao', 'valorInvestido', 'valorAtual',
     'dataAvaliacao', 'ativo', 'obs', 'taxaMensal', 'indice', 'indicePct', 'taxaExtraAno'],
   Indices: ['id', 'indice', 'mes', 'valor'],
+  SaldosConta: ['id', 'contaId', 'data', 'saldo', 'obs'],
   Avaliacoes: ['id', 'ativoId', 'data', 'valor', 'obs'],
   Rendimentos: ['id', 'ativoId', 'mes', 'saldo', 'aporte', 'resgate', 'rendimento', 'obs'],
   Dividas: ['id', 'nome', 'credor', 'centroCustoId', 'ativoId', 'valorFinanciado', 'taxaMensal', 'nParcelas',
