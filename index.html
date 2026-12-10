@@ -103,6 +103,24 @@ tr.late td{background:#fff8f7}
 .tabs2{display:flex;gap:4px;margin-bottom:14px}
 .tabs2 button.on{background:var(--ink);color:#fff;border-color:var(--ink)}
 @media (max-width:700px){.fgrid{grid-template-columns:1fr}.bars .b{grid-template-columns:100px 1fr 90px}.g2{grid-template-columns:1fr}}
+
+.chart{position:relative}
+.chart svg{width:100%;height:230px;display:block;overflow:visible;touch-action:pan-y}
+.chart .cg{stroke:#efedea;stroke-width:1}.chart .cg.z{stroke:#d9d6d2}
+.chart .cy{font-size:11px;fill:var(--ink3);text-anchor:end;font-variant-numeric:tabular-nums}
+.chart .cx{font-size:11px;fill:var(--ink3);text-anchor:middle}
+.chart .cx-h{stroke:#bdbab5;stroke-width:1}
+.chart .cband{fill:#000;opacity:.04}
+.clg{display:flex;gap:14px;flex-wrap:wrap;font-size:12px;color:var(--ink2);margin:-4px 0 6px}
+.clg i{display:inline-block;width:10px;height:10px;border-radius:3px;margin-right:6px;vertical-align:-1px}
+.ctip{position:absolute;top:28px;background:#fff;border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 20px rgba(0,0,0,.08);padding:8px 10px;font-size:12px;pointer-events:none;min-width:170px;z-index:5}
+.ctip .ctt{font-weight:600;margin-bottom:4px;color:var(--ink)}
+.ctip .ctr{display:flex;align-items:center;gap:6px;color:var(--ink2);white-space:nowrap}
+.ctip .ctr i{width:8px;height:8px;border-radius:2px;display:inline-block}.ctip .ctr i.no{background:transparent}
+.ctip .ctr b{color:var(--ink);font-variant-numeric:tabular-nums}
+.ctab{margin-top:6px;font-size:12px}.ctab summary{cursor:pointer;color:var(--ink3)}.ctab table{margin-top:6px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{border:0;border-radius:0;background:#fff;padding:6px 12px;font-size:13px}.seg button.on{background:var(--ink);color:#fff}
 </style>
 </head>
 <body>
@@ -437,17 +455,27 @@ function correcaoLabel(a){
   const p = a.indicePct === '' || a.indicePct == null ? 100 : num(a.indicePct);
   return `${p !== 100 ? nShort(p) + '% do ' : ''}${modo}${num(a.taxaExtraAno) ? ' + ' + nShort(a.taxaExtraAno) + '% a.a.' : ''}`;
 }
+/* última avaliação até a data: histórico de avaliações, saldos de rendimentos e o valor atual do cadastro */
+function baseAvaliacao(a, ate){
+  let best = null;
+  const cand = (d, v) => { v = num(v); if (!v) return; d = d || ''; if (d && d > ate) return; if (!best || d >= best.d) best = {d, v}; };
+  cand(a.dataAvaliacao || a.dataAquisicao || '', a.valorAtual);
+  DB.Avaliacoes.forEach(r => { if (r.ativoId === a.id) cand(r.data, r.valor); });
+  DB.Rendimentos.forEach(r => { if (r.ativoId === a.id && r.saldo !== '' && r.saldo != null){ const [y,m] = String(r.mes).split('-').map(Number); cand(`${r.mes}-${pad(new Date(y, m, 0).getDate())}`, r.saldo); } });
+  return best;
+}
 function ativoValor(a, ate){
   ate = ate || todayISO();
   const corr = (v, d) => v * fatorCorr(a, d, ate).f;
-  const div = temDividaBem(a.id), base = num(a.valorAtual);
+  const div = temDividaBem(a.id), b = baseAvaliacao(a, ate), base = b ? b.v : 0;
   let val, desde;
-  if (base){ desde = a.dataAvaliacao || a.dataAquisicao || ''; val = corr(base, desde); }
+  if (base){ desde = b.d; val = corr(base, desde); }
   else { // sem avaliação: vale o que custou (entrada + preço total do acordo/financiamento vinculado)
     const c = compraBem(a.id); desde = '';
     val = corr(num(a.valorInvestido) + c.principal, a.dataAquisicao || c.data || '');
   }
   gastosBem(a.id).forEach(l => {
+    if (String(l.data) > ate) return;
     const k = aporteTipo(l);
     if (desde && (k === 'Melhoria' ? String(l.data) < desde : !(String(l.data) > desde))) return;
     if (k === 'Melhoria' || (k === 'Pagamento' && (!div || !base))) val += corr(num(l.valor), l.data);
@@ -570,6 +598,142 @@ function barList(items, onclick){
   if (!items.length) return `<div class="empty">Sem dados neste mês</div>`;
   return `<div class="bars">` + items.map(i => `<div class="b" title="${esc(i.n)}: ${brl(i.v)}" onclick="${onclick(i)}"><span class="nm">${esc(i.n)}</span><div class="track"><div class="fill" style="width:${Math.max(2, Math.abs(i.v)/max*100)}%"></div></div><span class="v">${brl(i.v)}</span></div>`).join('') + `</div>`;
 }
+
+/* ---------- histórico mensal (para os gráficos) ---------- */
+const fimMes = ym => { const [y,m] = ym.split('-').map(Number); return `${ym}-${pad(new Date(y, m, 0).getDate())}`; };
+function mesesAte(ym, n){ const out = []; let [y,m] = ym.split('-').map(Number); for (let k = 0; k < n; k++){ out.unshift(`${y}-${pad(m)}`); m--; if (m < 1){ m = 12; y--; } } return out; }
+const pagoAte = (p, E) => p.status === 'Pago' && String(p.dataPagamento || p.vencimento || '') <= E;
+function inicioBem(a){ return a.dataAquisicao || compraBem(a.id).data || ''; }
+function patrimonioEm(E){
+  let bens = 0, fin = 0, pagar = 0, receber = 0;
+  DB.Ativos.filter(isOn).forEach(a => { const ini = inicioBem(a); if (!ini || ini <= E) bens += ativoValor(a, E); });
+  DB.Dividas.forEach(d => {
+    if (d.dataPrimeira && addMonths(d.dataPrimeira, -1) > E) return;
+    const am = dividaParcelas(d.id).filter(p => pagoAte(p, E)).reduce((s,p) => s + num(p.amortizacao) + num(p.amortizacaoExtra), 0);
+    fin += Math.max(num(d.valorFinanciado) - am, 0);
+  });
+  DB.Acordos.forEach(a => {
+    const ps = acordoParcelas(a.id); if (!ps.length) return;
+    const ini = ps.map(p => p.vencimento).filter(Boolean).sort()[0];
+    if (ini && addMonths(ini, -1) > E) return;
+    const ab = ps.filter(p => !pagoAte(p, E)).reduce((s,p) => s + num(p.valor), 0);
+    if (a.direcao === 'Receber') receber += ab; else pagar += ab;
+  });
+  const dividas = fin + pagar;
+  return {bens, dividas, receber, liquido: bens + receber - dividas};
+}
+function fluxoMes(ym){
+  const ls = DB.Lancamentos.filter(l => competenciaDe(l) === ym);
+  const t = k => ls.filter(l => l.tipo === k).reduce((s,l) => s + num(l.valor), 0);
+  return {rec: t('Receita'), desp: t('Despesa'), inv: t('Investimento')};
+}
+
+/* ---------- gráficos em SVG (sem bibliotecas) ---------- */
+const CH = {};          // dados de cada gráfico, para o tooltip
+const CH_W = 640, CH_H = 230, CH_P = {l:64, r:16, t:12, b:28};
+const curto = l => String(l).replace(/\/(\d{2})(\d{2})$/, '/$2');   // "out/2026" → "out/26"
+const kfmt = v => { const a = Math.abs(v); return (v < 0 ? '−' : '') + (a >= 1e6 ? (a/1e6).toLocaleString('pt-BR',{maximumFractionDigits:1}) + ' mi' : a >= 1e3 ? Math.round(a/1e3).toLocaleString('pt-BR') + ' mil' : Math.round(a).toLocaleString('pt-BR')); };
+function niceScale(min, max){
+  if (min === max){ max = min + 1; }
+  const span = max - min, step0 = span / 4, mag = Math.pow(10, Math.floor(Math.log10(step0)));
+  const step = [1,2,2.5,5,10].map(f => f*mag).find(s => s >= step0);
+  const lo = Math.floor(min/step)*step, hi = Math.ceil(max/step)*step, ticks = [];
+  for (let v = lo; v <= hi + step/2; v += step) ticks.push(Math.round(v*100)/100);
+  return {lo, hi, ticks};
+}
+function chartFrame(id, labels, ticks, y){
+  const iw = CH_W - CH_P.l - CH_P.r, ih = CH_H - CH_P.t - CH_P.b;
+  const every = Math.ceil(labels.length / 12);
+  return ticks.map(t => `<line x1="${CH_P.l}" x2="${CH_W-CH_P.r}" y1="${y(t)}" y2="${y(t)}" class="cg ${t===0?'z':''}"/><text x="${CH_P.l-8}" y="${y(t)+4}" class="cy">${kfmt(t)}</text>`).join('')
+    + labels.map((l,i) => i % every ? '' : `<text x="${CH_P.l + iw*(i+0.5)/labels.length}" y="${CH_H-8}" class="cx">${esc(curto(l))}</text>`).join('');
+}
+function legend(series){ if (series.length < 2) return ''; return `<div class="clg">${series.map(s => `<span><i style="background:${s.color}"></i>${esc(s.name)}</span>`).join('')}</div>`; }
+function tableView(labels, series, extra){
+  return `<details class="ctab"><summary>ver tabela</summary><table><thead><tr><th>Mês</th>${series.map(s => `<th class="n">${esc(s.name)}</th>`).join('')}${(extra||[]).map(e => `<th class="n">${esc(e.name)}</th>`).join('')}</tr></thead><tbody>${labels.map((l,i) => `<tr><td>${esc(l)}</td>${series.map(s => `<td class="n">${brl(s.values[i])}</td>`).join('')}${(extra||[]).map(e => `<td class="n">${brl(e.values[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></details>`;
+}
+function lineChart(id, labels, series, extra){
+  const all = series.flatMap(s => s.values);
+  const sc = niceScale(Math.min(0, ...all), Math.max(...all));
+  const iw = CH_W - CH_P.l - CH_P.r, ih = CH_H - CH_P.t - CH_P.b;
+  const x = i => CH_P.l + iw*(i+0.5)/labels.length, y = v => CH_P.t + ih*(1 - (v - sc.lo)/(sc.hi - sc.lo));
+  CH[id] = {labels, series, extra, x, kind:'line'};
+  const paths = series.map(s => `<path d="${s.values.map((v,i) => (i?'L':'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ')}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`
+    + `<circle cx="${x(s.values.length-1)}" cy="${y(s.values[s.values.length-1])}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"/>`).join('');
+  return `<div class="chart" data-ch="${id}">${legend(series)}<svg viewBox="0 0 ${CH_W} ${CH_H}" preserveAspectRatio="none" onpointermove="chHover(event,'${id}')" onpointerleave="chOut('${id}')">${chartFrame(id, labels, sc.ticks, y)}<line class="cx-h" x1="0" x2="0" y1="${CH_P.t}" y2="${CH_H-CH_P.b}" visibility="hidden"/>${paths}<g class="dots"></g><rect x="${CH_P.l}" y="0" width="${iw}" height="${CH_H}" fill="transparent"/></svg><div class="ctip" hidden></div>${tableView(labels, series, extra)}</div>`;
+}
+function columnChart(id, labels, series, extra){
+  const all = series.flatMap(s => s.values);
+  const sc = niceScale(Math.min(0, ...all), Math.max(...all));
+  const iw = CH_W - CH_P.l - CH_P.r, ih = CH_H - CH_P.t - CH_P.b;
+  const y = v => CH_P.t + ih*(1 - (v - sc.lo)/(sc.hi - sc.lo));
+  const band = iw / labels.length, bw = Math.min(16, (band*0.7 - 2) / series.length);
+  CH[id] = {labels, series, extra, x: i => CH_P.l + band*(i+0.5), kind:'col'};
+  const r = 3, bars = labels.map((_, i) => series.map((s, k) => {
+    const v = s.values[i]; if (!v) return '';
+    const x0 = CH_P.l + band*(i+0.5) - (series.length*bw + (series.length-1)*2)/2 + k*(bw+2), top = y(Math.max(v,0)), bot = y(Math.min(v,0)), h = Math.max(bot - top, 1);
+    const rr = Math.min(r, h, bw/2);
+    return v >= 0
+      ? `<path d="M${x0},${bot} V${top+rr} Q${x0},${top} ${x0+rr},${top} H${x0+bw-rr} Q${x0+bw},${top} ${x0+bw},${top+rr} V${bot} Z" fill="${s.color}"/>`
+      : `<path d="M${x0},${top} V${bot-rr} Q${x0},${bot} ${x0+rr},${bot} H${x0+bw-rr} Q${x0+bw},${bot} ${x0+bw},${bot-rr} V${top} Z" fill="${s.color}"/>`;
+  }).join('')).join('');
+  return `<div class="chart" data-ch="${id}">${legend(series)}<svg viewBox="0 0 ${CH_W} ${CH_H}" preserveAspectRatio="none" onpointermove="chHover(event,'${id}')" onpointerleave="chOut('${id}')">${chartFrame(id, labels, sc.ticks, y)}<rect class="cband" x="0" y="${CH_P.t}" width="${band}" height="${ih}" visibility="hidden"/>${bars}<rect x="${CH_P.l}" y="0" width="${iw}" height="${CH_H}" fill="transparent"/></svg><div class="ctip" hidden></div>${tableView(labels, series, extra)}</div>`;
+}
+function chHover(ev, id){
+  const c = CH[id]; if (!c) return;
+  const svg = ev.currentTarget, box = svg.getBoundingClientRect();
+  const sx = (ev.clientX - box.left) / box.width * CH_W;
+  const iw = CH_W - CH_P.l - CH_P.r, n = c.labels.length;
+  const i = Math.max(0, Math.min(n - 1, Math.floor((sx - CH_P.l) / iw * n)));
+  const root = svg.parentNode, tip = root.querySelector('.ctip');
+  if (c.kind === 'line'){
+    const h = svg.querySelector('.cx-h'); h.setAttribute('x1', c.x(i)); h.setAttribute('x2', c.x(i)); h.setAttribute('visibility', 'visible');
+  } else {
+    const b = svg.querySelector('.cband'); const band = iw / n; b.setAttribute('x', CH_P.l + band*i); b.setAttribute('width', band); b.setAttribute('visibility', 'visible');
+  }
+  tip.textContent = '';
+  const t = document.createElement('div'); t.className = 'ctt'; t.textContent = c.labels[i]; tip.appendChild(t);
+  [...c.series, ...(c.extra || [])].forEach(s => {
+    const row = document.createElement('div'); row.className = 'ctr';
+    const sw = document.createElement('i'); if (s.color) sw.style.background = s.color; else sw.className = 'no';
+    const v = document.createElement('b'); v.textContent = brl(s.values[i]);
+    const nm = document.createElement('span'); nm.textContent = s.name;
+    row.append(sw, v, nm); tip.appendChild(row);
+  });
+  tip.hidden = false;
+  const px = c.x(i) / CH_W * box.width;
+  tip.style.left = Math.min(Math.max(px + 12, 0), box.width - tip.offsetWidth) + 'px';
+  if (px + 12 + tip.offsetWidth > box.width) tip.style.left = Math.max(px - 12 - tip.offsetWidth, 0) + 'px';
+}
+function chOut(id){
+  const root = document.querySelector(`.chart[data-ch="${id}"]`); if (!root) return;
+  root.querySelector('.ctip').hidden = true;
+  const h = root.querySelector('.cx-h'); if (h) h.setAttribute('visibility', 'hidden');
+  const b = root.querySelector('.cband'); if (b) b.setAttribute('visibility', 'hidden');
+}
+const COR = {s1:'#257de0', s2:'#f47230'};
+function graficosPainel(){
+  const n = S.chMeses || 12, meses = mesesAte(S.mes, n), labels = meses.map(ym => ymBR(ym));
+  const hoje = todayISO();
+  const pts = meses.map(ym => { const E = fimMes(ym); return patrimonioEm(E > hoje ? hoje : E); });
+  const fl = meses.map(fluxoMes);
+  const tipos = {}; DB.Ativos.filter(isOn).forEach(a => { const v = ativoValor(a); if (v) tipos[a.tipo || 'Outro'] = (tipos[a.tipo || 'Outro'] || 0) + v; });
+  const comp = Object.entries(tipos).map(([k,v]) => ({id:k, n:k, v})).sort((a,b) => b.v - a.v);
+  const sel = `<div class="seg">${[6,12,24].map(m => `<button class="${n===m?'on':''}" onclick="S.chMeses=${m};render()">${m} meses</button>`).join('')}</div>`;
+  return `
+  <div class="row" style="margin-top:18px"><h2 style="margin:0">Evolução</h2><div class="sp"></div>${sel}</div>
+  <div class="grid g2" style="margin-top:10px">
+    <div class="card"><h2>Patrimônio no fim de cada mês</h2>
+      ${lineChart('chPatr', labels, [{name:'Bens e investimentos', color:COR.s1, values: pts.map(p => p.bens)}, {name:'Patrimônio líquido', color:COR.s2, values: pts.map(p => p.liquido)}], [{name:'Dívidas', values: pts.map(p => p.dividas)}, {name:'A receber', values: pts.map(p => p.receber)}])}
+      <p class="small muted">Líquido = bens + a receber − dívidas (financiamentos e acordos). Não inclui faturas futuras do cartão.</p></div>
+    <div class="card"><h2>Receitas e despesas por mês</h2>
+      ${columnChart('chFluxo', labels, [{name:'Receitas', color:COR.s1, values: fl.map(f => f.rec)}, {name:'Despesas', color:COR.s2, values: fl.map(f => f.desp)}], [{name:'Pago em bens', values: fl.map(f => f.inv)}, {name:'Saldo', values: fl.map(f => f.rec - f.desp - f.inv)}])}
+      <p class="small muted">Por competência. Pagamentos de bens ficam fora das despesas (aparecem no detalhe).</p></div>
+  </div>
+  <div class="grid g2" style="margin-top:14px">
+    <div class="card"><h2>Composição dos bens hoje</h2>${barList(comp, i => `S.patrTipo='${i.id}';go('patr')`)}</div>
+    <div class="card"><h2>Saldo do mês (receitas − despesas − bens)</h2>${columnChart('chSaldo', labels, [{name:'Saldo', color:COR.s1, values: fl.map(f => f.rec - f.desp - f.inv)}])}</div>
+  </div>`;
+}
 function vPainel(){
   const p = patrimonio();
   const ls = DB.Lancamentos.filter(l => competenciaDe(l) === S.mes);
@@ -600,6 +764,7 @@ function vPainel(){
     <div class="card tile"><div class="lbl">Saldo do mês</div><div class="val ${rec-desp-inv>=0?'pos':'neg'}">${brl(rec-desp-inv)}</div><div class="hint">receitas − despesas − bens</div></div>
     <div class="card tile"><div class="lbl">Rendimentos lançados</div><div class="val">${brl(rend)}</div><div class="hint"><a href="#" onclick="lancarRendimentos();return false">lançar rendimentos do mês</a></div></div>
   </div>
+  ${graficosPainel()}
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h2>Despesas por centro de custo</h2>${barList(porCC, i => `S.lf={tipo:'Despesa',cc:'${i.id||'__none__'}',cat:'',conta:'',q:'',status:''};go('lanc')`)}</div>
     <div class="card"><h2>Despesas por categoria</h2>${barList(porCat.slice(0,12), i => `S.lf={tipo:'Despesa',cc:'',cat:'${i.id||'__none__'}',conta:'',q:'',status:''};go('lanc')`)}${porCat.length>12?`<div class="muted small">+ ${porCat.length-12} categorias</div>`:''}</div>
