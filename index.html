@@ -567,7 +567,7 @@ function patrimonio(){
   const ativos = DB.Ativos.filter(isOn).reduce((s,a) => s + ativoValor(a), 0);
   const fin = DB.Dividas.filter(d => d.status !== 'Quitada').reduce((s,d) => s + dividaResumo(d).saldo, 0);
   let acPagar = 0, acReceber = 0;
-  DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => { const r = acordoResumo(a); if (a.direcao === 'Receber') acReceber += r.aberto; else acPagar += r.aberto; });
+  DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => { const r = acordoResumo(a); if (a.direcao === 'Receber'){ if (!receberViraBem(a)) acReceber += r.aberto; } else acPagar += r.aberto; });
   const cartaoFuturo = DB.Lancamentos.filter(l => l.status === 'Previsto' && isCard(l.contaId)).reduce((s,l) => s + num(l.valor), 0);
   const dividas = fin + acPagar + cartaoFuturo;
   return {ativos, fin, acPagar, acReceber, cartaoFuturo, dividas, liquido: ativos + acReceber - dividas};
@@ -741,10 +741,20 @@ function informarSaldos(){
 const fimMes = ym => { const [y,m] = ym.split('-').map(Number); return `${ym}-${pad(new Date(y, m, 0).getDate())}`; };
 function mesesAte(ym, n){ const out = []; let [y,m] = ym.split('-').map(Number); for (let k = 0; k < n; k++){ out.unshift(`${y}-${pad(m)}`); m--; if (m < 1){ m = 12; y--; } } return out; }
 const pagoAte = (p, E) => p.status === 'Pago' && String(p.dataPagamento || p.vencimento || '') <= E;
-function inicioBem(a){ return a.dataAquisicao || compraBem(a.id).data || ''; }
+/* desde quando o bem conta no histórico: data de aquisição, início da compra parcelada ou primeira avaliação.
+   Sem nenhuma data, conta só a partir de hoje (não infla os meses passados). */
+function inicioBem(a){
+  if (a.dataAquisicao) return a.dataAquisicao;
+  const c = compraBem(a.id).data; if (c) return c;
+  const avs = DB.Avaliacoes.filter(r => r.ativoId === a.id).map(r => String(r.data)).filter(Boolean).sort();
+  return avs[0] || a.dataAvaliacao || todayISO();
+}
+/* acordo a receber ligado a um bem (ex.: imóvel que vou receber como distribuição de lucros): o bem já conta no
+   patrimônio, então o acordo não soma de novo em "a receber" */
+const receberViraBem = a => a.direcao === 'Receber' && a.ativoId && DB.Ativos.some(x => x.id === a.ativoId && isOn(x));
 function patrimonioEm(E){
   let bens = 0, fin = 0, pagar = 0, receber = 0;
-  DB.Ativos.filter(isOn).forEach(a => { const ini = inicioBem(a); if (!ini || ini <= E) bens += ativoValor(a, E); });
+  DB.Ativos.filter(isOn).forEach(a => { if (inicioBem(a) <= E) bens += ativoValor(a, E); });
   DB.Dividas.forEach(d => {
     if (d.dataPrimeira && addMonths(d.dataPrimeira, -1) > E) return;
     const am = dividaParcelas(d.id).filter(p => pagoAte(p, E)).reduce((s,p) => s + num(p.amortizacao) + num(p.amortizacaoExtra), 0);
@@ -755,7 +765,7 @@ function patrimonioEm(E){
     const ini = ps.map(p => p.vencimento).filter(Boolean).sort()[0];
     if (ini && addMonths(ini, -1) > E) return;
     const ab = ps.filter(p => !pagoAte(p, E)).reduce((s,p) => s + num(p.valor), 0);
-    if (a.direcao === 'Receber') receber += ab; else pagar += ab;
+    if (a.direcao === 'Receber'){ if (!receberViraBem(a)) receber += ab; } else pagar += ab;
   });
   const dividas = fin + pagar;
   return {bens, dividas, receber, liquido: bens + receber - dividas};
@@ -1436,6 +1446,7 @@ function vPatr(){
     const sub = [a.local ? esc(a.local) : '', a.dataAvaliacao && num(a.valorAtual) ? 'avaliado em ' + dBR(a.dataAvaliacao) : '', cl ? esc(cl) + (fc.ate ? ' até ' + ymBR(fc.ate) : '') : ''].filter(Boolean).join(' · ');
     return `<tr><td><b>${esc(a.nome)}</b>${sub?`<div class="small muted">${sub}</div>`:''}</td><td>${esc(a.tipo)}</td><td class="n">${brl(i)}</td><td class="n"><b>${brl(v)}</b></td><td class="n ${d?'neg':'muted'}">${d?brl(d):'—'}</td><td class="n pos">${brl(v-d)}</td><td class="n ${v-i>=0?'pos':'neg'}">${i?pct((v/i-1)*100):''}</td><td class="n" style="white-space:nowrap"><button class="ghost sm" onclick="${gastoBtn(a)}">+ Gasto</button><button class="ghost sm" onclick="atualizarValor('${a.id}')">Valor</button><button class="ghost sm" onclick="histAtivo('${a.id}')">Detalhes</button><button class="ghost sm" onclick="editAtivo('${a.id}')">Editar</button></td></tr>`; }).join('') : `<tr><td colspan="8" class="empty">Nenhum item</td></tr>`}
   </tbody></table></div>
+  ${(() => { const sem = as.filter(a => !a.dataAquisicao && !compraBem(a.id).data); return sem.length ? `<p class="small alerta" style="background:var(--warn-soft);color:var(--warn)">Sem data de aquisição: ${sem.map(a => esc(a.nome)).join(', ')}. No gráfico de evolução eles só aparecem a partir da primeira avaliação. Preencha a data em Editar para o histórico ficar certo.</p>` : ''; })()}
   <p class="small muted">Investido = valor inicial + parcelas pagas do acordo/financiamento vinculado + pagamentos, melhorias e reparos lançados no bem. Sem avaliação, o bem vale o preço de compra (entrada + total do acordo/financiamento). Valor atual = última avaliação corrigida pelo índice escolhido (atualizado todo mês pelo Banco Central) ou pela % manual + melhorias (e pagamentos, se o bem não tiver dívida vinculada). Reparos não aumentam o valor.</p>`;
 }
 function verIndices(){
