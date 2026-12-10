@@ -865,7 +865,7 @@ function inicioBem(a){
 const receberViraBem = a => a.direcao === 'Receber' && a.ativoId && DB.Ativos.some(x => x.id === a.ativoId && isOn(x));
 function patrimonioEm(E){
   let bens = 0, fin = 0, pagar = 0, receber = 0;
-  DB.Ativos.filter(isOn).forEach(a => { if (inicioBem(a) <= E) bens += ativoValor(a, E); });
+  DB.Ativos.filter(a => isOn(a) || (a.dataVenda && a.dataVenda > E)).forEach(a => { if (inicioBem(a) <= E) bens += ativoValor(a, E); });
   DB.Dividas.forEach(d => {
     if (d.dataPrimeira && addMonths(d.dataPrimeira, -1) > E) return;
     const am = dividaParcelas(d.id).filter(p => pagoAte(p, E)).reduce((s,p) => s + num(p.amortizacao) + num(p.amortizacaoExtra), 0);
@@ -875,6 +875,7 @@ function patrimonioEm(E){
     const ps = acordoParcelas(a.id); if (!ps.length) return;
     const ini = ps.map(p => p.vencimento).filter(Boolean).sort()[0];
     if (ini && addMonths(ini, -1) > E) return;
+    const bv = a.ativoId && byId('Ativos', a.ativoId); if (bv && bv.dataVenda && bv.dataVenda > E) return;
     const ab = ps.filter(p => !pagoAte(p, E)).reduce((s,p) => s + num(p.valor), 0);
     if (a.direcao === 'Receber'){ if (!receberViraBem(a)) receber += ab; } else pagar += ab;
   });
@@ -884,7 +885,7 @@ function patrimonioEm(E){
 }
 function fluxoMes(ym){
   const ls = DB.Lancamentos.filter(l => competenciaDe(l) === ym);
-  const t = k => ls.filter(l => l.tipo === k).reduce((s,l) => s + num(l.valor), 0);
+  const t = k => ls.filter(l => l.tipo === k && !ehVenda(l)).reduce((s,l) => s + num(l.valor), 0);
   return {rec: t('Receita'), desp: t('Despesa'), inv: t('Investimento')};
 }
 
@@ -1015,7 +1016,7 @@ function graficosPainel(){
 function vPainel(){
   const p = patrimonio();
   const ls = DB.Lancamentos.filter(l => competenciaDe(l) === S.mes);
-  const rec = ls.filter(l => l.tipo === 'Receita').reduce((s,l) => s + num(l.valor), 0);
+  const rec = ls.filter(l => l.tipo === 'Receita' && !ehVenda(l)).reduce((s,l) => s + num(l.valor), 0);
   const desp = ls.filter(l => l.tipo === 'Despesa').reduce((s,l) => s + num(l.valor), 0);
   const inv = ls.filter(l => l.tipo === 'Investimento').reduce((s,l) => s + num(l.valor), 0);
   const prev = ls.filter(l => l.status === 'Previsto' && l.tipo === 'Despesa').reduce((s,l) => s + num(l.valor), 0);
@@ -1574,8 +1575,9 @@ function vPatr(){
   <div class="tbl"><table><thead><tr><th>Item</th><th>Tipo</th><th class="n">Investido</th><th class="n">Valor atual</th><th class="n">Ainda deve</th><th class="n" title="valor atual − dívida do bem: o que sobraria vendendo pelo valor atual e quitando a dívida">Sobra se vender</th><th class="n">Variação</th><th></th></tr></thead><tbody>
   ${list.length ? list.sort((a,b) => ativoValor(b)-ativoValor(a)).map(a => { const v = ativoValor(a), i = ativoInvestido(a), d = dividaDoBem(a.id), cl = correcaoLabel(a), fc = fatorCorr(a, num(a.valorAtual) ? a.dataAvaliacao : a.dataAquisicao, todayISO());
     const sub = [a.local ? esc(a.local) : '', a.dataAvaliacao && num(a.valorAtual) ? 'avaliado em ' + dBR(a.dataAvaliacao) : '', cl ? esc(cl) + (fc.ate ? ' até ' + ymBR(fc.ate) : '') : ''].filter(Boolean).join(' · ');
-    return `<tr><td><b>${esc(a.nome)}</b>${sub?`<div class="small muted">${sub}</div>`:''}</td><td>${esc(a.tipo)}</td><td class="n">${brl(i)}</td><td class="n"><b>${brl(v)}</b></td><td class="n ${d?'neg':'muted'}">${d?brl(d):'—'}</td><td class="n pos">${brl(v-d)}</td><td class="n ${v-i>=0?'pos':'neg'}">${i?pct((v/i-1)*100):''}</td><td class="n" style="white-space:nowrap"><button class="ghost sm" onclick="${gastoBtn(a)}">+ Gasto</button><button class="ghost sm" onclick="atualizarValor('${a.id}')">Valor</button><button class="ghost sm" onclick="simularVenda('${a.id}')">Vender?</button><button class="ghost sm" onclick="histAtivo('${a.id}')">Detalhes</button><button class="ghost sm" onclick="editAtivo('${a.id}')">Editar</button></td></tr>`; }).join('') : `<tr><td colspan="8" class="empty">Nenhum item</td></tr>`}
+    return `<tr><td><b>${esc(a.nome)}</b>${sub?`<div class="small muted">${sub}</div>`:''}</td><td>${esc(a.tipo)}</td><td class="n">${brl(i)}</td><td class="n"><b>${brl(v)}</b></td><td class="n ${d?'neg':'muted'}">${d?brl(d):'—'}</td><td class="n pos">${brl(v-d)}</td><td class="n ${v-i>=0?'pos':'neg'}">${i?pct((v/i-1)*100):''}</td><td class="n" style="white-space:nowrap"><button class="ghost sm" onclick="${gastoBtn(a)}">+ Gasto</button><button class="ghost sm" onclick="atualizarValor('${a.id}')">Valor</button><button class="ghost sm" onclick="simularVenda('${a.id}')">Vender?</button><button class="ghost sm" onclick="venderBem('${a.id}')">Vendi</button><button class="ghost sm" onclick="histAtivo('${a.id}')">Detalhes</button><button class="ghost sm" onclick="editAtivo('${a.id}')">Editar</button></td></tr>`; }).join('') : `<tr><td colspan="8" class="empty">Nenhum item</td></tr>`}
   </tbody></table></div>
+  ${vendidosHtml()}
   ${(() => { const sem = as.filter(a => !a.dataAquisicao && !compraBem(a.id).data); return sem.length ? `<p class="small alerta" style="background:var(--warn-soft);color:var(--warn)">Sem data de aquisição: ${sem.map(a => esc(a.nome)).join(', ')}. No gráfico de evolução eles só aparecem a partir da primeira avaliação. Preencha a data em Editar para o histórico ficar certo.</p>` : ''; })()}
   <p class="small muted">Investido = valor inicial + parcelas pagas do acordo/financiamento vinculado + pagamentos, melhorias e reparos lançados no bem. Sem avaliação, o bem vale o preço de compra (entrada + total do acordo/financiamento). Valor atual = última avaliação corrigida pelo índice escolhido (atualizado todo mês pelo Banco Central) ou pela % manual + melhorias (e pagamentos, se o bem não tiver dívida vinculada). Reparos não aumentam o valor.</p>`;
 }
@@ -1596,6 +1598,67 @@ function verIndices(){
     try { DB.Indices = await srv('atualizarIndices'); } catch(e){ alertModal('Erro', e.message || String(e)); } finally { showLoading(false); }
     closeModal(w); render(); verIndices();
   };
+}
+
+/* ======================================================================
+   VENDA DE BEM: sai do patrimônio, entra o dinheiro da entrada e as parcelas a receber
+   ====================================================================== */
+const ehVenda = l => l.origem === 'Venda';
+function venderBem(id){
+  const a = byId('Ativos', id), v = ativoValor(a), dv = dividaDoBem(id);
+  const entregas = DB.Acordos.filter(x => x.ativoId === id && x.direcao === 'Receber' && x.status !== 'Encerrado');
+  const w = formModal({title:`Vendi · ${a.nome}`, value:{dataVenda: todayISO(), valorVenda: v, entrada:'', dataEntrada: todayISO(), nParcelas:'', dataPrimeira: addMonths(todayISO(), 1), periodicidade:'Mensal', correcao:'', custos:''},
+    extraHtml:`<p class="small muted" style="margin-top:12px">Valor atual no sistema: <b>${brl(v)}</b>. O bem sai do patrimônio; a entrada vira dinheiro em conta e o restante vira um acordo <b>a receber</b> do comprador, com as parcelas em Vencimentos, Caixa e Previsão.${entregas.length ? ` O acordo de entrega (${entregas.map(x => esc(x.pessoa)).join(', ')}) será encerrado, pois o imóvel passa para o comprador.` : ''}${dv ? ` <b>Atenção:</b> este bem ainda tem ${brl(dv)} de dívida vinculada — quite em Financiamentos/Acordos.` : ''}</p><p class="small" id="vdRes"></p>`,
+    fields:[
+      {k:'comprador', l:'Comprador', req:true},
+      {k:'dataVenda', l:'Data da venda', t:'date', req:true},
+      {k:'valorVenda', l:'Preço total da venda (R$)', t:'money', req:true},
+      {k:'custos', l:'Custos da venda (R$)', t:'money', help:'corretagem, documentação… (lançado como despesa)'},
+      {k:'entrada', l:'Entrada / à vista (R$)', t:'money', help:'o que entra agora na conta'},
+      {k:'dataEntrada', l:'Data da entrada', t:'date'},
+      {k:'contaId', l:'Conta que recebe', t:'kind', kind:'conta'},
+      {k:'nParcelas', l:'Número de parcelas do restante', t:'num', help:'vazio ou 0 = tudo à vista'},
+      {k:'dataPrimeira', l:'1ª parcela vence em', t:'date'},
+      {k:'periodicidade', l:'Periodicidade', t:'select', opts:['Mensal','Anual','Quinzenal','Semanal']},
+      {k:'jurosAcordoMes', l:'Juros nas parcelas (% ao mês)', t:'num', help:'vazio = sem juros'},
+      {k:'correcao', l:'Correção / índice', ph:'Ex.: INCC, IPCA, sem correção'},
+      {k:'obs', l:'Observação', t:'textarea', full:true},
+    ], onSave: async o => {
+      const P = num(o.valorVenda), ent = Math.min(num(o.entrada), P), resto = r2(P - ent), n = Math.round(num(o.nParcelas));
+      if (resto > 0.005 && n < 1){ toast('Informe o número de parcelas do restante (ou coloque tudo na entrada)'); return false; }
+      const ops = [];
+      ops.push({table:'Ativos', save:[{id, ativo:false, dataVenda:o.dataVenda, valorVenda:P, obs: [a.obs, `Vendido em ${dBR(o.dataVenda)} para ${o.comprador} por ${brl(P)}`].filter(Boolean).join(' · ')}]});
+      if (entregas.length) ops.push({table:'Acordos', save: entregas.map(x => ({id:x.id, status:'Encerrado', obs:[x.obs, 'encerrado: bem vendido'].filter(Boolean).join(' · ')}))});
+      const ls = [];
+      if (ent > 0) ls.push({tipo:'Receita', status: o.dataEntrada <= todayISO() ? 'Pago' : 'Previsto', descricao:`Venda ${a.nome} · entrada (${o.comprador})`, valor:ent, data:o.dataEntrada || o.dataVenda, competencia:(o.dataEntrada || o.dataVenda).slice(0,7), contaId:o.contaId, centroCustoId:a.centroCustoId, origem:'Venda', refId:id});
+      if (num(o.custos) > 0) ls.push({tipo:'Despesa', status:'Pago', descricao:`Custos da venda ${a.nome}`, valor:num(o.custos), data:o.dataVenda, competencia:o.dataVenda.slice(0,7), contaId:o.contaId, centroCustoId:a.centroCustoId, origem:'Venda', refId:id});
+      if (ls.length) ops.push({table:'Lancamentos', save:ls});
+      if (resto > 0.005){
+        const i = num(o.jurosAcordoMes)/100;
+        const sch = i ? priceSchedule(resto, i, n).map(s => s.valorParcela) : Array.from({length:n}, (_,k) => k < n-1 ? r2(resto/n) : r2(resto - r2(resto/n)*(n-1)));
+        const ac = {id:uid(), pessoa:o.comprador, direcao:'Receber', descricao:`Venda ${a.nome}`, valorTotal:resto, nParcelas:n, dataPrimeira:o.dataPrimeira, periodicidade:o.periodicidade, jurosAcordoMes:o.jurosAcordoMes, multaPct:2, jurosMoraMes:1, correcao:o.correcao, centroCustoId:a.centroCustoId, status:'Ativo', ativoId:id, obs:o.obs};
+        const day = +String(o.dataPrimeira).slice(8,10);
+        const venc = k => o.periodicidade === 'Mensal' ? addMonths(o.dataPrimeira, k, day) : o.periodicidade === 'Anual' ? addMonths(o.dataPrimeira, 12*k, day) : addDays(o.dataPrimeira, k*(o.periodicidade==='Semanal'?7:15));
+        ops.push({table:'Acordos', save:[ac]}, {table:'AcordoParcelas', save: sch.map((v,k) => ({id:uid(), acordoId:ac.id, numero:k+1, vencimento:venc(k), valor:v, status:'Aberto'}))});
+      }
+      await commit(ops); toast('Venda registrada'); render();
+    }});
+  const upd = () => {
+    const g = k => w.querySelector(`[name="${k}"]`), P = num(g('valorVenda').value), ent = num(g('entrada').value), n = Math.round(num(g('nParcelas').value)), c = num(g('custos').value);
+    const resto = Math.max(P - ent, 0), res = P - c - v;
+    w.querySelector('#vdRes').innerHTML = `Entrada ${brl(ent)} + ${n > 0 ? `${n} parcelas de ~${brl(resto/n)}` : (resto > 0 ? `<span class="neg">falta definir as parcelas de ${brl(resto)}</span>` : 'nada a parcelar')} · Resultado frente ao valor atual: <b class="${res>=0?'pos':'neg'}">${brl(res)}</b>`;
+  };
+  w.querySelectorAll('input,select').forEach(el => el.addEventListener('input', upd)); upd();
+}
+function vendidosHtml(){
+  const vs = DB.Ativos.filter(a => !isOn(a) && a.dataVenda).sort((x,y) => String(y.dataVenda).localeCompare(String(x.dataVenda)));
+  if (!vs.length) return '';
+  return `<div class="card" style="margin-top:14px"><h2>Vendidos</h2><table><thead><tr><th>Bem</th><th>Data</th><th class="n">Vendido por</th><th class="n">Já recebido</th><th class="n">A receber</th><th></th></tr></thead><tbody>
+  ${vs.map(a => { const acs = DB.Acordos.filter(x => x.ativoId === a.id && x.direcao === 'Receber' && /^Venda /.test(x.descricao||''));
+    const ent = DB.Lancamentos.filter(l => ehVenda(l) && l.refId === a.id && l.tipo === 'Receita' && l.status === 'Pago').reduce((s,l) => s + num(l.valor), 0);
+    const rec = acs.reduce((s,x) => s + acordoResumo(x).pago, 0), ab = acs.reduce((s,x) => s + acordoResumo(x).aberto, 0);
+    return `<tr><td><b>${esc(a.nome)}</b></td><td>${dBR(a.dataVenda)}</td><td class="n">${brl(a.valorVenda)}</td><td class="n pos">${brl(ent + rec)}</td><td class="n">${brl(ab)}</td><td class="n">${acs.length ? `<button class="ghost sm" onclick="detAcordo('${acs[0].id}')">Parcelas</button>` : ''}</td></tr>`; }).join('')}
+  </tbody></table></div>`;
 }
 
 /* simulação de venda: preço − custos − quitação das dívidas do bem = quanto sobra na mão */
@@ -1943,7 +2006,8 @@ function pagarAcordo(pid, after){
       {k:'gerar', l:'Lançamento', t:'check', cl: receberViraBem(a) ? 'registrar como receita em Lançamentos (não precisa: este acordo é um bem que já está no patrimônio, não entra dinheiro na conta)' : `registrar como ${rec?'receita':'despesa'} em Lançamentos`, full:true},
     ], onSave: async o => {
       const ops = [{table:'AcordoParcelas', save:[{id:pid, status:'Pago', dataPagamento:o.dataPagamento, valorPago:o.valorPago}]}];
-      const baseL = {status:'Pago', data:o.dataPagamento, competencia:o.dataPagamento.slice(0,7), centroCustoId:a.centroCustoId, contaId:o.contaId, origem:'Acordo', refId:pid};
+      const daVenda = rec && a.ativoId && /^Venda /.test(a.descricao||'') && byId('Ativos', a.ativoId) && !isOn(byId('Ativos', a.ativoId));
+      const baseL = {status:'Pago', data:o.dataPagamento, competencia:o.dataPagamento.slice(0,7), centroCustoId:a.centroCustoId, contaId:o.contaId, origem: daVenda ? 'Venda' : 'Acordo', refId:pid};
       const nomeA = `Acordo ${a.pessoa} · ${p.numero}/${a.nParcelas}`;
       if (o.gerar && !rec && a.ativoId){
         const principal = r2(Math.min(num(o.valorPago), num(p.valor))), extra = r2(num(o.valorPago) - principal);
