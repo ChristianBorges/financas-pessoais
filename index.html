@@ -1552,11 +1552,11 @@ function vPatr(){
   <div class="row" style="margin-bottom:14px"><div><h1>Patrimônio</h1><p class="sub" style="margin:0">Quanto já foi investido em cada bem, quanto vale hoje e quanto ainda deve dele.</p></div><div class="sp"></div>
     <button onclick="verIndices()">Índices</button><button onclick="lancarRendimentos()">Rendimentos do mês</button><button onclick="atualizarValores()">Atualizar valores</button><button class="pri" onclick="editAtivo()">+ Novo item</button></div>
   <div class="grid g4" style="margin-bottom:14px">${TIPOS_ATIVO.filter(t => as.some(a => a.tipo === t)).map(t => `<div class="card tile" style="cursor:pointer;${S.patrTipo===t?'outline:2px solid var(--acc)':''}" onclick="S.patrTipo=S.patrTipo==='${t}'?'':'${t}';render()"><div class="lbl">${t}</div><div class="val">${brl(tot(t))}</div><div class="hint">${as.filter(a=>a.tipo===t).length} itens</div></div>`).join('') || '<div class="card empty">Cadastre teu primeiro bem ou investimento</div>'}</div>
-  <div class="kpis card" style="margin-bottom:12px"><div><span>${S.patrTipo||'Todos'} · investido</span><b>${brl(inv)}</b></div><div><span>Valor atual</span><b>${brl(at)}</b></div><div><span>Ainda deve</span><b class="${dv?'neg':''}">${brl(dv)}</b></div><div><span>É teu (valor − dívida)</span><b class="pos">${brl(at-dv)}</b></div></div>
-  <div class="tbl"><table><thead><tr><th>Item</th><th>Tipo</th><th class="n">Investido</th><th class="n">Valor atual</th><th class="n">Ainda deve</th><th class="n">É teu</th><th class="n">Variação</th><th></th></tr></thead><tbody>
+  <div class="kpis card" style="margin-bottom:12px"><div><span>${S.patrTipo||'Todos'} · investido</span><b>${brl(inv)}</b></div><div><span>Valor atual</span><b>${brl(at)}</b></div><div><span>Ainda deve</span><b class="${dv?'neg':''}">${brl(dv)}</b></div><div><span>Sobra se vender tudo (valor − dívidas)</span><b class="pos">${brl(at-dv)}</b></div></div>
+  <div class="tbl"><table><thead><tr><th>Item</th><th>Tipo</th><th class="n">Investido</th><th class="n">Valor atual</th><th class="n">Ainda deve</th><th class="n" title="valor atual − dívida do bem: o que sobraria vendendo pelo valor atual e quitando a dívida">Sobra se vender</th><th class="n">Variação</th><th></th></tr></thead><tbody>
   ${list.length ? list.sort((a,b) => ativoValor(b)-ativoValor(a)).map(a => { const v = ativoValor(a), i = ativoInvestido(a), d = dividaDoBem(a.id), cl = correcaoLabel(a), fc = fatorCorr(a, num(a.valorAtual) ? a.dataAvaliacao : a.dataAquisicao, todayISO());
     const sub = [a.local ? esc(a.local) : '', a.dataAvaliacao && num(a.valorAtual) ? 'avaliado em ' + dBR(a.dataAvaliacao) : '', cl ? esc(cl) + (fc.ate ? ' até ' + ymBR(fc.ate) : '') : ''].filter(Boolean).join(' · ');
-    return `<tr><td><b>${esc(a.nome)}</b>${sub?`<div class="small muted">${sub}</div>`:''}</td><td>${esc(a.tipo)}</td><td class="n">${brl(i)}</td><td class="n"><b>${brl(v)}</b></td><td class="n ${d?'neg':'muted'}">${d?brl(d):'—'}</td><td class="n pos">${brl(v-d)}</td><td class="n ${v-i>=0?'pos':'neg'}">${i?pct((v/i-1)*100):''}</td><td class="n" style="white-space:nowrap"><button class="ghost sm" onclick="${gastoBtn(a)}">+ Gasto</button><button class="ghost sm" onclick="atualizarValor('${a.id}')">Valor</button><button class="ghost sm" onclick="histAtivo('${a.id}')">Detalhes</button><button class="ghost sm" onclick="editAtivo('${a.id}')">Editar</button></td></tr>`; }).join('') : `<tr><td colspan="8" class="empty">Nenhum item</td></tr>`}
+    return `<tr><td><b>${esc(a.nome)}</b>${sub?`<div class="small muted">${sub}</div>`:''}</td><td>${esc(a.tipo)}</td><td class="n">${brl(i)}</td><td class="n"><b>${brl(v)}</b></td><td class="n ${d?'neg':'muted'}">${d?brl(d):'—'}</td><td class="n pos">${brl(v-d)}</td><td class="n ${v-i>=0?'pos':'neg'}">${i?pct((v/i-1)*100):''}</td><td class="n" style="white-space:nowrap"><button class="ghost sm" onclick="${gastoBtn(a)}">+ Gasto</button><button class="ghost sm" onclick="atualizarValor('${a.id}')">Valor</button><button class="ghost sm" onclick="simularVenda('${a.id}')">Vender?</button><button class="ghost sm" onclick="histAtivo('${a.id}')">Detalhes</button><button class="ghost sm" onclick="editAtivo('${a.id}')">Editar</button></td></tr>`; }).join('') : `<tr><td colspan="8" class="empty">Nenhum item</td></tr>`}
   </tbody></table></div>
   ${(() => { const sem = as.filter(a => !a.dataAquisicao && !compraBem(a.id).data); return sem.length ? `<p class="small alerta" style="background:var(--warn-soft);color:var(--warn)">Sem data de aquisição: ${sem.map(a => esc(a.nome)).join(', ')}. No gráfico de evolução eles só aparecem a partir da primeira avaliação. Preencha a data em Editar para o histórico ficar certo.</p>` : ''; })()}
   <p class="small muted">Investido = valor inicial + parcelas pagas do acordo/financiamento vinculado + pagamentos, melhorias e reparos lançados no bem. Sem avaliação, o bem vale o preço de compra (entrada + total do acordo/financiamento). Valor atual = última avaliação corrigida pelo índice escolhido (atualizado todo mês pelo Banco Central) ou pela % manual + melhorias (e pagamentos, se o bem não tiver dívida vinculada). Reparos não aumentam o valor.</p>`;
@@ -1578,6 +1578,39 @@ function verIndices(){
     try { DB.Indices = await srv('atualizarIndices'); } catch(e){ alertModal('Erro', e.message || String(e)); } finally { showLoading(false); }
     closeModal(w); render(); verIndices();
   };
+}
+
+/* simulação de venda: preço − custos − quitação das dívidas do bem = quanto sobra na mão */
+function simularVenda(id){
+  const a = byId('Ativos', id), v = ativoValor(a), inv = ativoInvestido(a);
+  const quit = [];
+  DB.Dividas.filter(d => d.ativoId === id && d.status !== 'Quitada').forEach(d => { const r = dividaResumo(d); if (r.saldo > 0) quit.push({n:`${d.nome} (saldo devedor, sem os juros futuros)`, v:r.saldo}); });
+  DB.Acordos.filter(x => x.ativoId === id && x.direcao === 'Pagar' && x.status !== 'Encerrado').forEach(x => { const r = acordoResumo(x); if (r.atualizado > 0) quit.push({n:`Acordo ${x.pessoa} (${r.abertas.length} parcelas em aberto${r.atrasadas.length?', com atraso':''})`, v:r.atualizado}); });
+  const totQ = quit.reduce((s,q) => s + q.v, 0);
+  const w = openModal(`<h3>Simular venda · ${esc(a.nome)}</h3><p class="small muted" style="margin-top:-8px">Quanto sobraria na mão vendendo hoje e quitando o que ainda deve deste bem.</p>
+  <div class="fgrid">
+    <label class="f">Preço de venda (R$)<input id="svP" inputmode="decimal" value="${nfmt(v)}"><em class="small muted">valor atual do sistema: ${brl(v)}</em></label>
+    <label class="f">Corretagem / comissão (%)<input id="svC" inputmode="decimal" value="${a.tipo==='Imóvel'?'6':'0'}"></label>
+    <label class="f">Outros custos (R$)<input id="svO" inputmode="decimal" placeholder="ITBI, documentação, transferência…"></label>
+    <label class="f">&nbsp;<span><input type="checkbox" id="svIR"> descontar IR sobre ganho de capital (15% do lucro, estimativa)</span></label>
+  </div>
+  <div class="tbl" style="margin-top:12px"><table><tbody id="svT"></tbody></table></div>
+  <p class="small muted">Financiamento quitado antes do prazo: paga-se o saldo devedor, sem os juros das parcelas futuras (pode haver pequena diferença no boleto de quitação do banco). IR é só uma estimativa: imóvel pode ter isenções e reduções — confira com o contador.</p>
+  <div class="mfoot"><button class="pri" data-a="1">Fechar</button></div>`, {wide:true});
+  const calc = () => {
+    const P = num(w.querySelector('#svP').value), com = P * num(w.querySelector('#svC').value) / 100, out = num(w.querySelector('#svO').value);
+    const lucro = P - com - out - (inv + totQ), ir = w.querySelector('#svIR').checked && lucro > 0 ? lucro * 0.15 : 0;
+    const sobra = P - com - out - ir - totQ;
+    const tr = (l, val, cls='', b=false) => `<tr><td>${b?'<b>':''}${l}${b?'</b>':''}</td><td class="n ${cls}">${b?'<b>':''}${brl(val)}${b?'</b>':''}</td></tr>`;
+    w.querySelector('#svT').innerHTML = tr('Preço de venda', P)
+      + (com ? tr('− Corretagem', -com, 'neg') : '') + (out ? tr('− Outros custos', -out, 'neg') : '') + (ir ? tr('− IR sobre ganho de capital (estimado)', -ir, 'neg') : '')
+      + quit.map(q => tr('− Quitar ' + esc(q.n), -q.v, 'neg')).join('')
+      + tr('= Sobra na mão', sobra, sobra >= 0 ? 'pos' : 'neg', true)
+      + tr('Total que tu já colocou no bem (entrada + amortizações + melhorias)', inv, 'muted')
+      + tr(sobra - inv >= 0 ? 'Ganho: sobra − o que tu investiu' : 'Perda: sobra − o que tu investiu', sobra - inv, sobra - inv >= 0 ? 'pos' : 'neg');
+  };
+  w.querySelectorAll('input').forEach(i => i.addEventListener('input', calc)); w.querySelector('#svIR').addEventListener('change', calc); calc();
+  w.querySelector('[data-a="1"]').onclick = () => closeModal(w);
 }
 function novoGastoBem(id, tipo){
   const a = byId('Ativos', id);
@@ -1681,7 +1714,7 @@ function histAtivo(id){
   const v = ativoValor(a), d = dividaDoBem(id);
   const w = openModal(`<h3>${esc(a.nome)}</h3>
   <div class="kpis" style="margin-bottom:12px"><div><span>Valor inicial</span><b>${brl(a.valorInvestido)}</b></div><div><span>Pagamentos</span><b>${brl(aportesBem(id,'','Pagamento') + compraBem(id).pago)}</b></div><div><span>Melhorias</span><b>${brl(aportesBem(id,'','Melhoria'))}</b></div><div><span>Manutenção</span><b>${brl(aportesBem(id,'','Manutenção'))}</b></div><div><span>Total investido</span><b>${brl(ativoInvestido(a))}</b></div></div>
-  <div class="kpis" style="margin-bottom:12px"><div><span>Valor atual</span><b>${brl(v)}</b></div><div><span>Correção</span><b>${esc(correcaoLabel(a))||'—'}</b></div><div><span>Ainda deve</span><b class="${d?'neg':''}">${brl(d)}</b></div><div><span>É teu</span><b class="pos">${brl(v-d)}</b></div>${rs.length?`<div><span>Rendimentos</span><b class="${totR>=0?'pos':'neg'}">${brl(totR)}</b></div>`:''}</div>
+  <div class="kpis" style="margin-bottom:12px"><div><span>Valor atual</span><b>${brl(v)}</b></div><div><span>Correção</span><b>${esc(correcaoLabel(a))||'—'}</b></div><div><span>Ainda deve</span><b class="${d?'neg':''}">${brl(d)}</b></div><div><span>Sobra se vender</span><b class="pos">${brl(v-d)}</b></div>${rs.length?`<div><span>Rendimentos</span><b class="${totR>=0?'pos':'neg'}">${brl(totR)}</b></div>`:''}</div>
   ${dvs.length||acs.length ? `<p class="small">Dívidas vinculadas: ${dvs.map(x => `${esc(x.nome)} (saldo ${brl(dividaResumo(x).saldo)})`).concat(acs.map(x => `acordo com ${esc(x.pessoa)} (em aberto ${brl(acordoResumo(x).aberto)})`)).join(' · ')}</p>` : ''}
   ${(() => { const pp = []; acs.forEach(x => acordoParcelas(x.id).filter(p => p.status === 'Pago').forEach(p => pp.push([p.dataPagamento || p.vencimento, `Acordo ${x.pessoa} · ${p.numero}/${x.nParcelas}`, num(p.valorPago) || num(p.valor)])));
       dvs.forEach(x => dividaParcelas(x.id).filter(p => p.status === 'Pago').forEach(p => pp.push([p.dataPagamento || p.vencimento, `${x.nome} · ${p.numero}/${x.nParcelas} (amortização)`, num(p.amortizacao) + num(p.amortizacaoExtra)])));
@@ -1689,12 +1722,13 @@ function histAtivo(id){
       return pp.length ? `<h2 style="margin-top:14px">Parcelas pagas da compra</h2><div class="tbl" style="max-height:220px;margin:8px 0 6px"><table><thead><tr><th>Data</th><th>Parcela</th><th class="n">Valor</th></tr></thead><tbody>${pp.map(r => `<tr><td>${dBR(r[0])}</td><td>${esc(r[1])}</td><td class="n">${brl(r[2])}</td></tr>`).join('')}</tbody></table></div>` : ''; })()}
   <div class="row" style="margin-top:14px"><h2 style="margin:0">Gastos no bem</h2><div class="sp"></div><button class="sm" data-g="Pagamento">+ Pagamento</button><button class="sm" data-g="Melhoria">+ Melhoria</button><button class="sm" data-g="Manutenção">+ Reparo</button></div>
   ${gs.length ? `<div class="tbl" style="max-height:240px;margin:8px 0 14px"><table><thead><tr><th>Data</th><th>Tipo</th><th>Descrição</th><th class="n">Valor</th><th>Status</th></tr></thead><tbody>${gs.map(l => `<tr><td>${dBR(l.data)}</td><td class="small">${esc(APORTE_LBL[aporteTipo(l)])}</td><td>${esc(l.descricao)}${num(l.parcelaTotal)>1?` <span class="pill gold">${l.parcelaAtual}/${l.parcelaTotal}</span>`:''}</td><td class="n">${brl(l.valor)}</td><td>${l.status==='Previsto'?'<span class="pill warn">Previsto</span>':'<span class="pill good">Pago</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty" style="padding:14px">Nenhum gasto lançado neste bem</div>'}
-  <div class="row"><h2 style="margin:0">Histórico de valor</h2><div class="sp"></div><button class="sm" data-a="2">Atualizar valor</button></div>
+  <div class="row"><h2 style="margin:0">Histórico de valor</h2><div class="sp"></div><button class="sm" data-a="3">Simular venda</button><button class="sm" data-a="2">Atualizar valor</button></div>
   ${avs.length ? `<div class="tbl" style="max-height:220px;margin:8px 0 14px"><table><thead><tr><th>Data</th><th class="n">Valor</th><th class="n">Variação</th><th>Fonte</th><th></th></tr></thead><tbody>${avs.map((r,i) => { const prev = avs[i+1]; const dv = prev ? num(r.valor) - num(prev.valor) : null; return `<tr><td>${dBR(r.data)}</td><td class="n">${brl(r.valor)}</td><td class="n ${dv==null?'':dv>=0?'pos':'neg'}">${dv==null?'':brl(dv)}</td><td class="small">${esc(r.obs||'')}</td><td><button class="ghost sm" data-delav="${r.id}">✕</button></td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty" style="padding:14px">Nenhuma avaliação registrada ainda</div>'}
   ${rs.length ? `<h2>Rendimentos</h2><div class="tbl"><table><thead><tr><th>Mês</th><th class="n">Aportes</th><th class="n">Resgates</th><th class="n">Saldo</th><th class="n">Rendimento</th><th class="n">%</th><th></th></tr></thead><tbody>${rs.map((r,i) => { const prev = i ? num(rs[i-1].saldo) : num(r.saldo) - num(r.rendimento) - num(r.aporte) + num(r.resgate); const base = prev + num(r.aporte); return `<tr><td>${ymBR(r.mes)}</td><td class="n">${brl(r.aporte)}</td><td class="n">${brl(r.resgate)}</td><td class="n">${brl(r.saldo)}</td><td class="n ${num(r.rendimento)>=0?'pos':'neg'}">${brl(r.rendimento)}</td><td class="n">${base?pct(num(r.rendimento)/base*100):''}</td><td><button class="ghost sm" data-del="${r.id}">✕</button></td></tr>`; }).join('')}</tbody></table></div>` : ''}
   <div class="mfoot"><button class="pri" data-a="1">Fechar</button></div>`, {wide:true});
   w.querySelector('[data-a="1"]').onclick = () => closeModal(w);
   w.querySelector('[data-a="2"]').onclick = () => { closeModal(w); atualizarValor(id); };
+  w.querySelector('[data-a="3"]').onclick = () => { closeModal(w); simularVenda(id); };
   w.querySelectorAll('[data-g]').forEach(b => b.onclick = () => { closeModal(w); novoGastoBem(id, b.dataset.g); });
   w.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { await commit([{table:'Rendimentos', del:[b.dataset.del]}]); closeModal(w); histAtivo(id); });
   w.querySelectorAll('[data-delav]').forEach(b => b.onclick = async () => {
