@@ -366,7 +366,24 @@ function formModal({title, fields, value={}, onSave, wide, extraHtml=''}){
    Cálculos
    ====================================================================== */
 function competenciaDe(l){ return l.competencia || (isCard(l.contaId) && l.faturaRef) || String(l.data||'').slice(0,7); }
-function ativoValor(a){ const v = num(a.valorAtual); return v || num(a.valorInvestido); }
+/* ---- bens: pagamentos vinculados (lançamentos tipo Investimento com ativoId) ---- */
+function aportesBem(id, depois){ return DB.Lancamentos.filter(l => l.ativoId === id && l.tipo === 'Investimento' && l.status !== 'Previsto' && (!depois || String(l.data) > depois)).reduce((s,l) => s + num(l.valor), 0); }
+function temDividaBem(id){ return DB.Dividas.some(d => d.ativoId === id) || DB.Acordos.some(a => a.ativoId === id && a.direcao === 'Pagar'); }
+function dividaDoBem(id){
+  let s = 0;
+  DB.Dividas.filter(d => d.ativoId === id && d.status !== 'Quitada').forEach(d => s += dividaResumo(d).saldo);
+  DB.Acordos.filter(a => a.ativoId === id && a.direcao === 'Pagar' && a.status !== 'Encerrado').forEach(a => s += acordoResumo(a).aberto);
+  return s;
+}
+function ativoInvestido(a){ return num(a.valorInvestido) + aportesBem(a.id); }
+/* Valor atual: bem com dívida vinculada vale o que foi avaliado (o pagamento reduz a dívida);
+   sem dívida, os pagamentos feitos depois da avaliação somam no valor. */
+function ativoValor(a){
+  const v = num(a.valorAtual);
+  if (temDividaBem(a.id)) return v || ativoInvestido(a);
+  if (v) return v + aportesBem(a.id, a.dataAvaliacao || '');
+  return ativoInvestido(a);
+}
 
 function priceSchedule(P, i, n){
   const pmt = i === 0 ? P/n : P*i / (1 - Math.pow(1+i, -n));
@@ -488,17 +505,18 @@ function vPainel(){
   const ls = DB.Lancamentos.filter(l => competenciaDe(l) === S.mes);
   const rec = ls.filter(l => l.tipo === 'Receita').reduce((s,l) => s + num(l.valor), 0);
   const desp = ls.filter(l => l.tipo === 'Despesa').reduce((s,l) => s + num(l.valor), 0);
+  const inv = ls.filter(l => l.tipo === 'Investimento').reduce((s,l) => s + num(l.valor), 0);
   const prev = ls.filter(l => l.status === 'Previsto' && l.tipo === 'Despesa').reduce((s,l) => s + num(l.valor), 0);
   const agg = (key, t) => { const m = {}; ls.filter(l => l.tipo === t).forEach(l => { const k = l[key] || ''; m[k] = (m[k]||0) + num(l.valor); }); return Object.entries(m).map(([id,v]) => ({id, v, n: id ? nameOf(key==='categoriaId'?'Categorias':'CentrosCusto', id) : 'Sem classificação'})).sort((a,b) => b.v - a.v); };
   const porCC = agg('centroCustoId','Despesa'), porCat = agg('categoriaId','Despesa');
   // resultado por centro de custo
   const ccRes = {};
-  ls.forEach(l => { if (l.tipo === 'Transferência') return; const k = l.centroCustoId || ''; ccRes[k] = ccRes[k] || {r:0, d:0}; if (l.tipo === 'Receita') ccRes[k].r += num(l.valor); else ccRes[k].d += num(l.valor); });
+  ls.forEach(l => { if (l.tipo === 'Transferência' || l.tipo === 'Investimento') return; const k = l.centroCustoId || ''; ccRes[k] = ccRes[k] || {r:0, d:0}; if (l.tipo === 'Receita') ccRes[k].r += num(l.valor); else ccRes[k].d += num(l.valor); });
   const venc = vencimentos().filter(v => v.data && v.data <= addDays(todayISO(), 30));
   const rend = DB.Rendimentos.filter(r => r.mes === S.mes).reduce((s,r) => s + num(r.rendimento), 0);
   return `
   <div class="row" style="margin-bottom:16px"><div><h1>Painel</h1><p class="sub" style="margin:0">Competência ${ymBR(S.mes)}</p></div><div class="sp"></div>
-    <button onclick="novoLanc('Despesa')">+ Despesa</button><button onclick="novoLanc('Receita')">+ Receita</button><button class="pri" onclick="go('fatura')">Importar fatura</button></div>
+    <button onclick="novoLanc('Despesa')">+ Despesa</button><button onclick="novoLanc('Receita')">+ Receita</button><button onclick="novoLanc('Investimento')">+ Pagamento de bem</button><button class="pri" onclick="go('fatura')">Importar fatura</button></div>
   <div class="grid g4">
     <div class="card tile hero"><div class="lbl">Patrimônio líquido</div><div class="val">${brl(p.liquido)}</div><div class="hint">bens + a receber − dívidas</div></div>
     <div class="card tile"><div class="lbl">Bens e investimentos</div><div class="val">${brl(p.ativos)}</div><div class="hint">${DB.Ativos.filter(isOn).length} itens</div></div>
@@ -508,7 +526,8 @@ function vPainel(){
   <div class="grid g4" style="margin-top:14px">
     <div class="card tile"><div class="lbl">Receitas do mês</div><div class="val pos">${brl(rec)}</div></div>
     <div class="card tile"><div class="lbl">Despesas do mês</div><div class="val neg">${brl(desp)}</div><div class="hint">${prev ? brl(prev) + ' ainda previstos' : '&nbsp;'}</div></div>
-    <div class="card tile"><div class="lbl">Saldo do mês</div><div class="val ${rec-desp>=0?'pos':'neg'}">${brl(rec-desp)}</div></div>
+    <div class="card tile"><div class="lbl">Pago em bens</div><div class="val">${brl(inv)}</div><div class="hint">vira patrimônio, não despesa</div></div>
+    <div class="card tile"><div class="lbl">Saldo do mês</div><div class="val ${rec-desp-inv>=0?'pos':'neg'}">${brl(rec-desp-inv)}</div><div class="hint">receitas − despesas − bens</div></div>
     <div class="card tile"><div class="lbl">Rendimentos lançados</div><div class="val">${brl(rend)}</div><div class="hint"><a href="#" onclick="lancarRendimentos();return false">lançar rendimentos do mês</a></div></div>
   </div>
   <div class="grid g2" style="margin-top:14px">
@@ -543,9 +562,9 @@ function vLanc(){
   const fsel = (k, kind) => `<select onchange="S.lf.${k}=this.value;render()"><option value="">Todos</option><option value="__none__" ${f[k]==='__none__'?'selected':''}>(sem)</option>${DB[KINDS[kind].table].filter(KINDS[kind].filter).map(r => `<option value="${r.id}" ${f[k]===r.id?'selected':''}>${esc(r.nome)}</option>`).join('')}</select>`;
   return `
   <div class="row" style="margin-bottom:14px"><div><h1>Lançamentos</h1><p class="sub" style="margin:0">Competência ${ymBR(S.mes)} · cartão entra no mês da fatura</p></div><div class="sp"></div>
-    <button onclick="novoLanc('Despesa')">+ Despesa</button><button onclick="novoLanc('Receita')">+ Receita</button><button onclick="novoLanc('Transferência')">+ Transferência</button></div>
+    <button onclick="novoLanc('Despesa')">+ Despesa</button><button onclick="novoLanc('Receita')">+ Receita</button><button onclick="novoLanc('Investimento')">+ Pagamento de bem</button><button onclick="novoLanc('Transferência')">+ Transferência</button></div>
   <div class="toolbar">
-    <label class="f">Tipo<select onchange="S.lf.tipo=this.value;render()">${['','Despesa','Receita','Transferência'].map(t => `<option value="${t}" ${f.tipo===t?'selected':''}>${t||'Todos'}</option>`).join('')}</select></label>
+    <label class="f">Tipo<select onchange="S.lf.tipo=this.value;render()">${['','Despesa','Receita','Investimento','Transferência'].map(t => `<option value="${t}" ${f.tipo===t?'selected':''}>${t||'Todos'}</option>`).join('')}</select></label>
     <label class="f">Centro de custo${fsel('cc','cc')}</label>
     <label class="f">Categoria${fsel('cat','cat')}</label>
     <label class="f">Conta/cartão<select onchange="S.lf.conta=this.value;render()"><option value="">Todas</option>${DB.Contas.map(r => `<option value="${r.id}" ${f.conta===r.id?'selected':''}>${esc(r.nome)}</option>`).join('')}</select></label>
@@ -553,12 +572,12 @@ function vLanc(){
     <label class="f" style="flex:1;min-width:160px">Buscar<input value="${esc(f.q)}" onchange="S.lf.q=this.value;render()" placeholder="descrição…"></label>
     <button class="ghost" onclick="S.lf={tipo:'',cc:'',cat:'',conta:'',q:'',status:''};render()">Limpar</button>
   </div>
-  <div class="kpis card" style="margin-bottom:14px"><div><span>Receitas</span><b class="pos">${brl(tot('Receita'))}</b></div><div><span>Despesas</span><b class="neg">${brl(tot('Despesa'))}</b></div><div><span>Saldo</span><b>${brl(tot('Receita')-tot('Despesa'))}</b></div><div><span>Itens</span><b>${ls.length}</b></div></div>
+  <div class="kpis card" style="margin-bottom:14px"><div><span>Receitas</span><b class="pos">${brl(tot('Receita'))}</b></div><div><span>Despesas</span><b class="neg">${brl(tot('Despesa'))}</b></div><div><span>Pago em bens</span><b>${brl(tot('Investimento'))}</b></div><div><span>Saldo</span><b>${brl(tot('Receita')-tot('Despesa')-tot('Investimento'))}</b></div><div><span>Itens</span><b>${ls.length}</b></div></div>
   <div class="tbl"><table><thead><tr><th>Data</th><th>Descrição</th><th>Categoria</th><th>Centro de custo</th><th>Conta</th><th class="n">Valor</th><th>Status</th><th></th></tr></thead><tbody>
   ${ls.length ? ls.map(l => `<tr>
     <td>${dBR(l.data)}</td>
-    <td title="${l.criadoPor?'lançado por '+esc(l.criadoPor):''}">${esc(l.descricao)}${num(l.parcelaTotal)>1?` <span class="pill gold">${l.parcelaAtual}/${l.parcelaTotal}</span>`:''}${l.origem&&l.origem!=='Manual'?` <span class="muted small">${esc(l.origem)}</span>`:''}</td>
-    <td>${sel(l.tipo==='Receita'?'catR':'catD', l.categoriaId, `onchange="quickSet('${l.id}','categoriaId',this.value)"`)}</td>
+    <td title="${l.criadoPor?'lançado por '+esc(l.criadoPor):''}">${esc(l.descricao)}${num(l.parcelaTotal)>1?` <span class="pill gold">${l.parcelaAtual}/${l.parcelaTotal}</span>`:''}${l.origem&&l.origem!=='Manual'?` <span class="muted small">${esc(l.origem)}</span>`:''}${l.ativoId?` <span class="pill acc" title="soma no valor investido do bem">→ ${esc(nameOf('Ativos', l.ativoId))}</span>`:''}</td>
+    <td>${sel(l.tipo==='Receita'?'catR':l.tipo==='Despesa'?'catD':'cat', l.categoriaId, `onchange="quickSet('${l.id}','categoriaId',this.value)"`)}</td>
     <td>${sel('cc', l.centroCustoId, `onchange="quickSet('${l.id}','centroCustoId',this.value)"`)}</td>
     <td class="small">${esc(nameOf('Contas', l.contaId))}</td>
     <td class="n ${l.tipo==='Receita'?'pos':l.tipo==='Despesa'?'neg':''}">${brl(l.valor)}</td>
@@ -579,20 +598,27 @@ async function quickSet(id, key, val){
   toast(save.length > 1 ? `Atualizado (+${save.length-1} parcelas futuras)` : 'Atualizado');
 }
 const LANC_FIELDS = tipo => [
-  {k:'tipo', l:'Tipo', t:'select', opts:['Despesa','Receita','Transferência']},
+  {k:'tipo', l:'Tipo', t:'select', opts:['Despesa','Receita','Investimento','Transferência'], help:'Investimento = pagamento que vira bem (terreno, obra, consórcio, móveis…)'},
   {k:'status', l:'Status', t:'select', opts:['Pago','Previsto']},
   {k:'descricao', l:'Descrição', full:true, req:true},
   {k:'valor', l:'Valor (R$)', t:'money', req:true},
   {k:'data', l:'Data', t:'date', req:true},
   {k:'categoriaId', l:'Categoria', t:'kind', kind: tipo==='Receita'?'catR':tipo==='Despesa'?'catD':'cat'},
   {k:'centroCustoId', l:'Centro de custo', t:'kind', kind:'cc'},
+  {k:'ativoId', l:'Bem vinculado', t:'kind', kind:'ativo', help:'o valor soma no que já foi investido nesse bem'},
   {k:'contaId', l:'Conta / cartão', t:'kind', kind:'conta'},
   {k:'faturaRef', l:'Fatura (se cartão)', t:'month', help:'mês da fatura em que o gasto cai'},
   {k:'parcelaTotal', l:'Parcelado em (vezes)', t:'num', help:'deixe vazio se à vista; gera as próximas parcelas'},
   {k:'obs', l:'Observação', t:'textarea', full:true},
 ];
-function novoLanc(tipo){
-  formModal({title:'Novo lançamento', fields:LANC_FIELDS(tipo), value:{tipo, status:'Pago', data:todayISO(), faturaRef:S.mes}, onSave: async o => {
+function ajustaTipoBem(o){
+  if (o.ativoId && o.tipo === 'Despesa') o.tipo = 'Investimento';
+  if (o.tipo === 'Investimento' && !o.ativoId){ toast('Escolha o bem que recebe este pagamento'); return false; }
+  return true;
+}
+function novoLanc(tipo, preset={}){
+  formModal({title: tipo === 'Investimento' ? 'Pagamento de bem' : 'Novo lançamento', fields:LANC_FIELDS(tipo), value:Object.assign({tipo, status:'Pago', data:todayISO(), faturaRef:S.mes}, preset), onSave: async o => {
+    if (!ajustaTipoBem(o)) return false;
     const n = Math.max(1, Math.round(num(o.parcelaTotal)) || 1);
     const card = isCard(o.contaId);
     const base = Object.assign({}, o, {origem:'Manual'});
@@ -613,6 +639,7 @@ function novoLanc(tipo){
 function editLanc(id){
   const l = byId('Lancamentos', id);
   const w = formModal({title:'Editar lançamento', fields:LANC_FIELDS(l.tipo).filter(f => f.k !== 'parcelaTotal'), value:l, onSave: async o => {
+    if (!ajustaTipoBem(o)) return false;
     o.id = id; o.competencia = isCard(o.contaId) && o.faturaRef ? o.faturaRef : o.data.slice(0,7);
     await commit([{table:'Lancamentos', save:[o]}]); toast('Salvo'); render();
   }, extraHtml: `${l.criadoPor?`<p class="small muted" style="margin:12px 0 0">Lançado por ${esc(l.criadoPor)}${l.alteradoPor?` · alterado por ${esc(l.alteradoPor)}`:''}</p>`:''}<div style="margin-top:12px"><button class="danger sm" id="delL">Excluir lançamento</button>${l.grupoParcela?' <button class="danger sm" id="delG">Excluir todas as parcelas desta compra</button>':''}</div>`});
@@ -704,7 +731,7 @@ function historyMap(){
   const m = {};
   DB.Lancamentos.slice().sort((a,b) => String(a.criadoEm||'').localeCompare(String(b.criadoEm||''))).forEach(l => {
     const k = normDesc(l.descricao); if (!k) return;
-    if (l.categoriaId || l.centroCustoId) m[k] = {categoriaId:l.categoriaId, centroCustoId:l.centroCustoId};
+    if (l.categoriaId || l.centroCustoId || l.ativoId) m[k] = {categoriaId:l.categoriaId, centroCustoId:l.centroCustoId, ativoId:l.ativoId};
   });
   return m;
 }
@@ -717,6 +744,7 @@ function prepRows(parsed){
     let prevMatch = null;
     if (r.parcelaTotal) prevMatch = DB.Lancamentos.find(l => l.grupoParcela === grupoKey(F.cartao, r.descricao, r.parcelaTotal, r.valor) && +l.parcelaAtual === +r.parcelaAtual);
     return Object.assign(r, {id:uid(), inc: !r.ignorar && !dup, dup, prevMatch: prevMatch ? prevMatch.id : '',
+      ativoId: (prevMatch && prevMatch.ativoId) || h.ativoId || '',
       categoriaId: (prevMatch && prevMatch.categoriaId) || h.categoriaId || '', centroCustoId: (prevMatch && prevMatch.centroCustoId) || h.centroCustoId || F.ccPadrao || '', sugerido: !!(prevMatch || h.categoriaId)});
   });
 }
@@ -746,7 +774,7 @@ function vFatura(){
     <div><span>Sem categoria</span><b class="${semCat?'neg':'pos'}">${semCat}</b></div><div class="sp"></div>
     <div class="row"><span class="small muted">Aplicar aos marcados ✓:</span>${sel('catD','', 'id="bulkCat"', 'categoria…')}${sel('cc','', 'id="bulkCC"', 'centro de custo…')}</div>
   </div>
-  <div class="tbl"><table><thead><tr><th title="marque para aplicar categoria/centro de custo em lote"><input type="checkbox" id="chkAll"> Lote</th><th>Importar</th><th>Data</th><th>Descrição</th><th>Parcela</th><th class="n">Valor</th><th>Categoria</th><th>Centro de custo</th><th></th></tr></thead><tbody>
+  <div class="tbl"><table><thead><tr><th title="marque para aplicar categoria/centro de custo em lote"><input type="checkbox" id="chkAll"> Lote</th><th>Importar</th><th>Data</th><th>Descrição</th><th>Parcela</th><th class="n">Valor</th><th>Categoria</th><th>Centro de custo</th><th title="compra que vira bem: soma no valor investido">Bem</th><th></th></tr></thead><tbody>
   ${rows.map((r,i) => `<tr class="${r.inc?'':'off'}" data-i="${i}">
     <td><input type="checkbox" class="pick"></td>
     <td><input type="checkbox" class="inc" ${r.inc?'checked':''}> ${r.dup?'<span class="pill warn" title="já existe na fatura">já importado</span>':''}${r.ignorar?'<span class="pill">pagamento/total?</span>':''}</td>
@@ -756,6 +784,7 @@ function vFatura(){
     <td class="n"><input class="fv" value="${nfmt(r.valor)}" style="width:96px;text-align:right" inputmode="decimal"></td>
     <td>${sel(num(r.valor)<0?'cat':'catD', r.categoriaId, 'class="fcat"')}${r.sugerido&&r.categoriaId?' <span class="small muted" title="sugerido pelo histórico">✨</span>':''}</td>
     <td>${sel('cc', r.centroCustoId, 'class="fcc"')}</td>
+    <td>${sel('ativo', r.ativoId||'', 'class="fbem" style="max-width:130px"')}</td>
     <td><button class="ghost sm" data-del="${i}" title="remover linha">✕</button></td></tr>`).join('')}
   </tbody></table></div>
   <div class="row" style="margin-top:14px"><button class="ghost" id="fAdd">+ Linha</button><button class="ghost" id="fReset">Recomeçar</button><div class="sp"></div><button class="pri" id="fSave">Salvar ${inc.length} lançamentos na fatura de ${ymBR(F.ref)}</button></div>` : ''}`;
@@ -794,6 +823,7 @@ function bindFatura(){
     q('.fv').onchange = e => { r.valor = r2(num(e.target.value)); refreshFatKpi(); };
     q('.fcat').onchange = e => { if (e.target.value !== '__new__'){ r.categoriaId = e.target.value; autoFill(r, 'categoriaId'); } };
     q('.fcc').onchange = e => { if (e.target.value !== '__new__'){ r.centroCustoId = e.target.value; } };
+    q('.fbem').onchange = e => { if (e.target.value !== '__new__'){ r.ativoId = e.target.value; } };
   });
   document.querySelectorAll('[data-del]').forEach(b => b.onclick = () => { F.rows.splice(+b.dataset.del, 1); render(); });
   $('#chkAll').onchange = e => document.querySelectorAll('.pick').forEach(c => c.checked = e.target.checked);
@@ -819,7 +849,7 @@ async function salvarFatura(){
   if (semCat && !(await confirmModal('Itens sem categoria', `${semCat} item(ns) estão sem categoria. Salvar assim mesmo?`))) return;
   const save = []; let futuras = 0, baixadas = 0;
   inc.forEach(r => {
-    const base = {tipo:'Despesa', descricao:r.descricao, valor:r2(r.valor), categoriaId:r.categoriaId, centroCustoId:r.centroCustoId, contaId:F.cartao, origem:'Fatura'};
+    const base = {tipo: r.ativoId ? 'Investimento' : 'Despesa', ativoId: r.ativoId || '', descricao:r.descricao, valor:r2(r.valor), categoriaId:r.categoriaId, centroCustoId:r.centroCustoId, contaId:F.cartao, origem:'Fatura'};
     const n = +r.parcelaAtual, N = +r.parcelaTotal;
     if (N >= 2 && n >= 1){
       const g = grupoKey(F.cartao, r.descricao, N, r.valor);
@@ -882,15 +912,16 @@ function vPatr(){
   let as = DB.Ativos.filter(isOn);
   const tot = t => as.filter(a => !t || a.tipo === t).reduce((s,a) => s + ativoValor(a), 0);
   const list = S.patrTipo ? as.filter(a => a.tipo === S.patrTipo) : as;
-  const inv = list.reduce((s,a) => s + num(a.valorInvestido), 0), at = list.reduce((s,a) => s + ativoValor(a), 0);
+  const inv = list.reduce((s,a) => s + ativoInvestido(a), 0), at = list.reduce((s,a) => s + ativoValor(a), 0), dv = list.reduce((s,a) => s + dividaDoBem(a.id), 0);
   return `
-  <div class="row" style="margin-bottom:14px"><div><h1>Patrimônio</h1><p class="sub" style="margin:0">Imóveis, veículos, investimentos e bens de casa: quanto custou e quanto vale hoje.</p></div><div class="sp"></div>
-    <button onclick="lancarRendimentos()">Lançar rendimentos do mês</button><button class="pri" onclick="editAtivo()">+ Novo item</button></div>
+  <div class="row" style="margin-bottom:14px"><div><h1>Patrimônio</h1><p class="sub" style="margin:0">Quanto já foi pago em cada bem, quanto vale hoje e quanto ainda deve dele.</p></div><div class="sp"></div>
+    <button onclick="lancarRendimentos()">Lançar rendimentos do mês</button><button onclick="novoLanc('Investimento')">+ Pagamento de bem</button><button class="pri" onclick="editAtivo()">+ Novo item</button></div>
   <div class="grid g4" style="margin-bottom:14px">${TIPOS_ATIVO.filter(t => as.some(a => a.tipo === t)).map(t => `<div class="card tile" style="cursor:pointer;${S.patrTipo===t?'outline:2px solid var(--acc)':''}" onclick="S.patrTipo=S.patrTipo==='${t}'?'':'${t}';render()"><div class="lbl">${t}</div><div class="val">${brl(tot(t))}</div><div class="hint">${as.filter(a=>a.tipo===t).length} itens</div></div>`).join('') || '<div class="card empty">Cadastre teu primeiro bem ou investimento</div>'}</div>
-  <div class="kpis card" style="margin-bottom:12px"><div><span>${S.patrTipo||'Todos'} · investido</span><b>${brl(inv)}</b></div><div><span>Valor atual</span><b>${brl(at)}</b></div><div><span>Variação</span><b class="${at-inv>=0?'pos':'neg'}">${brl(at-inv)} ${inv?`(${pct((at/inv-1)*100)})`:''}</b></div></div>
-  <div class="tbl"><table><thead><tr><th>Item</th><th>Tipo</th><th>Local / detalhe</th><th>Centro de custo</th><th class="n">Investido</th><th class="n">Valor atual</th><th class="n">Variação</th><th>Avaliado em</th><th></th></tr></thead><tbody>
-  ${list.length ? list.sort((a,b) => ativoValor(b)-ativoValor(a)).map(a => { const v = ativoValor(a), i = num(a.valorInvestido); return `<tr><td><b>${esc(a.nome)}</b></td><td>${esc(a.tipo)}</td><td class="small">${esc(a.local||'')}</td><td class="small">${esc(nameOf('CentrosCusto', a.centroCustoId))}</td><td class="n">${brl(i)}</td><td class="n"><b>${brl(v)}</b></td><td class="n ${v-i>=0?'pos':'neg'}">${i?pct((v/i-1)*100):''}</td><td class="small">${dBR(a.dataAvaliacao)}</td><td class="n"><button class="ghost sm" onclick="histAtivo('${a.id}')">Histórico</button><button class="ghost sm" onclick="editAtivo('${a.id}')">Editar</button></td></tr>`; }).join('') : `<tr><td colspan="9" class="empty">Nenhum item</td></tr>`}
-  </tbody></table></div>`;
+  <div class="kpis card" style="margin-bottom:12px"><div><span>${S.patrTipo||'Todos'} · já pago</span><b>${brl(inv)}</b></div><div><span>Valor atual</span><b>${brl(at)}</b></div><div><span>Ainda deve</span><b class="${dv?'neg':''}">${brl(dv)}</b></div><div><span>É teu (valor − dívida)</span><b class="pos">${brl(at-dv)}</b></div></div>
+  <div class="tbl"><table><thead><tr><th>Item</th><th>Tipo</th><th>Local / detalhe</th><th class="n">Já pago</th><th class="n">Valor atual</th><th class="n">Ainda deve</th><th class="n">É teu</th><th class="n">Variação</th><th></th></tr></thead><tbody>
+  ${list.length ? list.sort((a,b) => ativoValor(b)-ativoValor(a)).map(a => { const v = ativoValor(a), i = ativoInvestido(a), d = dividaDoBem(a.id), ap = aportesBem(a.id); return `<tr><td><b>${esc(a.nome)}</b>${ap?`<div class="small muted">${brl(ap)} em pagamentos lançados</div>`:''}</td><td>${esc(a.tipo)}</td><td class="small">${esc(a.local||'')}</td><td class="n">${brl(i)}</td><td class="n"><b>${brl(v)}</b></td><td class="n ${d?'neg':'muted'}">${d?brl(d):'—'}</td><td class="n pos">${brl(v-d)}</td><td class="n ${v-i>=0?'pos':'neg'}">${i&&!d?pct((v/i-1)*100):''}</td><td class="n"><button class="ghost sm" onclick="novoLanc('Investimento',{ativoId:'${a.id}',centroCustoId:'${a.centroCustoId||''}',descricao:'Pagamento ${esc(a.nome).replace(/'/g,'')}'})">+ Pagamento</button><button class="ghost sm" onclick="histAtivo('${a.id}')">Histórico</button><button class="ghost sm" onclick="editAtivo('${a.id}')">Editar</button></td></tr>`; }).join('') : `<tr><td colspan="9" class="empty">Nenhum item</td></tr>`}
+  </tbody></table></div>
+  <p class="small muted">Já pago = valor inicial + pagamentos lançados com o bem vinculado. Bens com financiamento ou acordo a pagar vinculado mantêm o valor avaliado: cada parcela paga reduz o "ainda deve" e aumenta o "é teu".</p>`;
 }
 function editAtivo(id){
   const a = id ? byId('Ativos', id) : {tipo: S.patrTipo || 'Investimento', ativo:true, dataAquisicao: todayISO(), dataAvaliacao: todayISO()};
@@ -900,9 +931,9 @@ function editAtivo(id){
     {k:'centroCustoId', l:'Centro de custo', t:'kind', kind:'cc'},
     {k:'local', l:'Local / detalhe', ph:'Ex.: Casa · Cozinha / Banco XP / Placa ABC1D23'},
     {k:'dataAquisicao', l:'Data de aquisição', t:'date'},
-    {k:'valorInvestido', l:'Quanto foi investido (R$)', t:'money'},
-    {k:'valorAtual', l:'Quanto vale hoje (R$)', t:'money'},
-    {k:'dataAvaliacao', l:'Data da avaliação', t:'date'},
+    {k:'valorInvestido', l:'Valor já pago antes (R$)', t:'money', help:'entrada ou o que já tinha pago antes de usar o sistema; os pagamentos lançados somam sozinhos'},
+    {k:'valorAtual', l:'Quanto vale hoje (R$)', t:'money', help:'vazio = vale o total pago'},
+    {k:'dataAvaliacao', l:'Data da avaliação', t:'date', help:'pagamentos depois dessa data somam no valor (se o bem não tiver dívida vinculada)'},
     {k:'ativo', l:'Situação', t:'check', cl:'ativo (desmarque se vendeu/baixou)'},
     {k:'obs', l:'Observação', t:'textarea', full:true},
   ], onSave: async o => { o.id = id || uid(); await commit([{table:'Ativos', save:[o]}]); toast('Salvo'); render(); },
@@ -916,7 +947,7 @@ function lancarRendimentos(){
   const prevOf = a => { const rs = DB.Rendimentos.filter(r => r.ativoId === a.id && r.mes < mes).sort((x,y) => y.mes.localeCompare(x.mes)); return rs[0] ? num(rs[0].saldo) : ativoValor(a); };
   const w = openModal(`<h3>Rendimentos de ${ymBR(mes)}</h3><p class="small muted" style="margin-top:-8px">Informe o saldo no fim do mês e eventuais aportes/resgates. O rendimento é calculado: saldo − saldo anterior − aportes + resgates.</p>
   <div class="tbl"><table><thead><tr><th>Investimento</th><th class="n">Saldo anterior</th><th class="n">Aportes</th><th class="n">Resgates</th><th class="n">Saldo no fim do mês</th><th class="n">Rendimento</th><th class="n">%</th></tr></thead><tbody>
-  ${as.map(a => { const r = DB.Rendimentos.find(x => x.ativoId === a.id && x.mes === mes) || {}; return `<tr data-id="${a.id}" data-prev="${prevOf(a)}" data-rid="${r.id||''}"><td>${esc(a.nome)}</td><td class="n">${brl(prevOf(a))}</td><td class="n"><input class="ap" value="${r.aporte?nfmt(r.aporte):''}" style="width:100px;text-align:right" inputmode="decimal"></td><td class="n"><input class="rs" value="${r.resgate?nfmt(r.resgate):''}" style="width:100px;text-align:right" inputmode="decimal"></td><td class="n"><input class="sd" value="${r.saldo!==undefined&&r.saldo!==''?nfmt(r.saldo):''}" style="width:120px;text-align:right" inputmode="decimal"></td><td class="n rd"></td><td class="n pc"></td></tr>`; }).join('')}
+  ${as.map(a => { const r = DB.Rendimentos.find(x => x.ativoId === a.id && x.mes === mes) || {aporte: DB.Lancamentos.filter(l => l.ativoId === a.id && l.tipo === 'Investimento' && l.status !== 'Previsto' && String(l.data).slice(0,7) === mes).reduce((s,l) => s + num(l.valor), 0) || ''}; return `<tr data-id="${a.id}" data-prev="${prevOf(a)}" data-rid="${r.id||''}"><td>${esc(a.nome)}</td><td class="n">${brl(prevOf(a))}</td><td class="n"><input class="ap" value="${r.aporte?nfmt(r.aporte):''}" style="width:100px;text-align:right" inputmode="decimal"></td><td class="n"><input class="rs" value="${r.resgate?nfmt(r.resgate):''}" style="width:100px;text-align:right" inputmode="decimal"></td><td class="n"><input class="sd" value="${r.saldo!==undefined&&r.saldo!==''?nfmt(r.saldo):''}" style="width:120px;text-align:right" inputmode="decimal"></td><td class="n rd"></td><td class="n pc"></td></tr>`; }).join('')}
   </tbody></table></div><div class="mfoot"><button data-a="0">Cancelar</button><button class="pri" data-a="1">Salvar</button></div>`, {wide:true});
   const calc = tr => { const prev = +tr.dataset.prev, sd = tr.querySelector('.sd').value, ap = num(tr.querySelector('.ap').value), rs = num(tr.querySelector('.rs').value); if (sd === ''){ tr.querySelector('.rd').textContent = ''; tr.querySelector('.pc').textContent = ''; return null; } const rend = num(sd) - prev - ap + rs; tr.querySelector('.rd').innerHTML = `<span class="${rend>=0?'pos':'neg'}">${brl(rend)}</span>`; tr.querySelector('.pc').textContent = prev+ap ? pct(rend/(prev+ap)*100) : ''; return {saldo:num(sd), aporte:ap, resgate:rs, rendimento:r2(rend)}; };
   w.querySelectorAll('tr[data-id]').forEach(tr => { calc(tr); tr.querySelectorAll('input').forEach(i => i.oninput = () => calc(tr)); });
@@ -934,9 +965,16 @@ function histAtivo(id){
   const a = byId('Ativos', id);
   const rs = DB.Rendimentos.filter(r => r.ativoId === id).sort((x,y) => x.mes.localeCompare(y.mes));
   const totR = rs.reduce((s,r) => s + num(r.rendimento), 0);
-  const w = openModal(`<h3>${esc(a.nome)}</h3><div class="kpis" style="margin-bottom:12px"><div><span>Investido</span><b>${brl(a.valorInvestido)}</b></div><div><span>Valor atual</span><b>${brl(ativoValor(a))}</b></div><div><span>Rendimentos lançados</span><b class="${totR>=0?'pos':'neg'}">${brl(totR)}</b></div></div>
-  ${rs.length ? `<div class="tbl"><table><thead><tr><th>Mês</th><th class="n">Aportes</th><th class="n">Resgates</th><th class="n">Saldo</th><th class="n">Rendimento</th><th class="n">%</th><th></th></tr></thead><tbody>${rs.map((r,i) => { const prev = i ? num(rs[i-1].saldo) : num(r.saldo) - num(r.rendimento) - num(r.aporte) + num(r.resgate); const base = prev + num(r.aporte); return `<tr><td>${ymBR(r.mes)}</td><td class="n">${brl(r.aporte)}</td><td class="n">${brl(r.resgate)}</td><td class="n">${brl(r.saldo)}</td><td class="n ${num(r.rendimento)>=0?'pos':'neg'}">${brl(r.rendimento)}</td><td class="n">${base?pct(num(r.rendimento)/base*100):''}</td><td><button class="ghost sm" data-del="${r.id}">✕</button></td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Ainda sem rendimentos lançados</div>'}
-  <div class="mfoot"><button class="pri" data-a="1">Fechar</button></div>`, {wide:true});
+  const pgs = DB.Lancamentos.filter(l => l.ativoId === id && l.tipo === 'Investimento').sort((x,y) => String(y.data).localeCompare(String(x.data)));
+  const dvs = DB.Dividas.filter(d => d.ativoId === id), acs = DB.Acordos.filter(x => x.ativoId === id && x.direcao === 'Pagar');
+  const w = openModal(`<h3>${esc(a.nome)}</h3><div class="kpis" style="margin-bottom:12px"><div><span>Valor inicial</span><b>${brl(a.valorInvestido)}</b></div><div><span>Pagamentos lançados</span><b>${brl(aportesBem(id))}</b></div><div><span>Já pago</span><b>${brl(ativoInvestido(a))}</b></div><div><span>Valor atual</span><b>${brl(ativoValor(a))}</b></div><div><span>Ainda deve</span><b class="neg">${brl(dividaDoBem(id))}</b></div>${rs.length?`<div><span>Rendimentos</span><b class="${totR>=0?'pos':'neg'}">${brl(totR)}</b></div>`:''}</div>
+  ${dvs.length||acs.length ? `<p class="small">Dívidas vinculadas: ${dvs.map(d => `${esc(d.nome)} (saldo ${brl(dividaResumo(d).saldo)})`).concat(acs.map(x => `acordo com ${esc(x.pessoa)} (em aberto ${brl(acordoResumo(x).aberto)})`)).join(' · ')}</p>` : ''}
+  <h2 style="margin-top:14px">Pagamentos</h2>
+  ${pgs.length ? `<div class="tbl" style="max-height:260px;margin-bottom:14px"><table><thead><tr><th>Data</th><th>Descrição</th><th class="n">Valor</th><th>Status</th></tr></thead><tbody>${pgs.map(l => `<tr><td>${dBR(l.data)}</td><td>${esc(l.descricao)}${num(l.parcelaTotal)>1?` <span class="pill gold">${l.parcelaAtual}/${l.parcelaTotal}</span>`:''}</td><td class="n">${brl(l.valor)}</td><td>${l.status==='Previsto'?'<span class="pill warn">Previsto</span>':'<span class="pill good">Pago</span>'}</td></tr>`).join('')}</tbody></table></div>` : '<div class="empty" style="padding:14px">Nenhum pagamento lançado com este bem</div>'}
+  ${rs.length ? '<h2>Rendimentos</h2>' : ''}
+  ${rs.length ? `<div class="tbl"><table><thead><tr><th>Mês</th><th class="n">Aportes</th><th class="n">Resgates</th><th class="n">Saldo</th><th class="n">Rendimento</th><th class="n">%</th><th></th></tr></thead><tbody>${rs.map((r,i) => { const prev = i ? num(rs[i-1].saldo) : num(r.saldo) - num(r.rendimento) - num(r.aporte) + num(r.resgate); const base = prev + num(r.aporte); return `<tr><td>${ymBR(r.mes)}</td><td class="n">${brl(r.aporte)}</td><td class="n">${brl(r.resgate)}</td><td class="n">${brl(r.saldo)}</td><td class="n ${num(r.rendimento)>=0?'pos':'neg'}">${brl(r.rendimento)}</td><td class="n">${base?pct(num(r.rendimento)/base*100):''}</td><td><button class="ghost sm" data-del="${r.id}">✕</button></td></tr>`; }).join('')}</tbody></table></div>` : ''}
+  <div class="mfoot"><button data-a="0">+ Pagamento</button><button class="pri" data-a="1">Fechar</button></div>`, {wide:true});
+  w.querySelector('[data-a="0"]').onclick = () => { closeModal(w); novoLanc('Investimento', {ativoId:id, centroCustoId:a.centroCustoId||'', descricao:'Pagamento ' + a.nome}); };
   w.querySelector('[data-a="1"]').onclick = () => closeModal(w);
   w.querySelectorAll('[data-del]').forEach(b => b.onclick = async () => { await commit([{table:'Rendimentos', del:[b.dataset.del]}]); closeModal(w); histAtivo(id); });
 }
@@ -1028,14 +1066,22 @@ function pagarDivida(pid){
     {k:'amortizacaoExtra', l:'Amortização extra (R$)', t:'money', help:'se pagou a mais para abater saldo'},
     {k:'contaId', l:'Pago com a conta', t:'kind', kind:'conta'},
     {k:'categoriaId', l:'Categoria do lançamento', t:'kind', kind:'catD'},
-    {k:'gerar', l:'Lançamento', t:'check', cl:'registrar como despesa em Lançamentos', full:true},
+    {k:'gerar', l:'Lançamento', t:'check', cl: d.ativoId ? `registrar em Lançamentos: amortização vira pagamento de "${nameOf('Ativos', d.ativoId)}", juros e taxas viram despesa` : 'registrar como despesa em Lançamentos', full:true},
   ], onSave: async o => {
     const ps = dividaParcelas(d.id).map(x => Object.assign({}, x));
     const me = ps.find(x => x.id === pid);
     Object.assign(me, {status:'Pago', dataPagamento:o.dataPagamento, valorPago:o.valorPago, amortizacao:o.amortizacao, juros:o.juros, outros:o.outros, amortizacaoExtra:o.amortizacaoExtra});
     recalcSaldos(d, ps);
     const ops = [{table:'DividaParcelas', save:ps}];
-    if (o.gerar) ops.push({table:'Lancamentos', save:[{tipo:'Despesa', status:'Pago', descricao:`${d.nome} · parcela ${p.numero}/${d.nParcelas}`, valor:o.valorPago, data:o.dataPagamento, competencia:o.dataPagamento.slice(0,7), categoriaId:o.categoriaId, centroCustoId:d.centroCustoId, contaId:o.contaId, origem:'Financiamento', refId:pid, obs:`amortização ${brl(num(o.amortizacao)+num(o.amortizacaoExtra))} · juros ${brl(o.juros)}`}]});
+    const baseL = {status:'Pago', data:o.dataPagamento, competencia:o.dataPagamento.slice(0,7), centroCustoId:d.centroCustoId, contaId:o.contaId, origem:'Financiamento', refId:pid};
+    const nomeP = `${d.nome} · parcela ${p.numero}/${d.nParcelas}`;
+    if (o.gerar && d.ativoId){
+      const amort = r2(num(o.amortizacao) + num(o.amortizacaoExtra)), resto = r2(num(o.valorPago) - amort);
+      const ls = [];
+      if (amort > 0) ls.push(Object.assign({}, baseL, {tipo:'Investimento', ativoId:d.ativoId, descricao:nomeP + ' · amortização', valor:amort}));
+      if (resto > 0) ls.push(Object.assign({}, baseL, {tipo:'Despesa', categoriaId:o.categoriaId, descricao:nomeP + ' · juros e taxas', valor:resto}));
+      ops.push({table:'Lancamentos', save:ls});
+    } else if (o.gerar) ops.push({table:'Lancamentos', save:[Object.assign({}, baseL, {tipo:'Despesa', descricao:nomeP, valor:o.valorPago, categoriaId:o.categoriaId, obs:`amortização ${brl(num(o.amortizacao)+num(o.amortizacaoExtra))} · juros ${brl(o.juros)}`})]});
     if (ps.every(x => x.status === 'Pago')) ops.push({table:'Dividas', save:[{id:d.id, status:'Quitada'}]});
     await commit(ops); toast('Parcela paga'); render();
   }});
@@ -1062,6 +1108,7 @@ const ACORDO_FIELDS = [
   {k:'jurosMoraMes', l:'Juros de mora (% ao mês)', t:'num', help:'pro rata por dia de atraso'},
   {k:'correcao', l:'Correção / índice', ph:'Ex.: IPCA anual, sem correção'},
   {k:'centroCustoId', l:'Centro de custo', t:'kind', kind:'cc'},
+  {k:'ativoId', l:'Bem vinculado (opcional)', t:'kind', kind:'ativo', help:'se o acordo é a compra de um bem (ex.: terreno): cada parcela paga soma no que já foi pago dele'},
   {k:'obs', l:'Observações do acordo', t:'textarea', full:true},
 ];
 function novoAcordo(){
@@ -1117,7 +1164,14 @@ function pagarAcordo(pid, after){
       {k:'gerar', l:'Lançamento', t:'check', cl:`registrar como ${rec?'receita':'despesa'} em Lançamentos`, full:true},
     ], onSave: async o => {
       const ops = [{table:'AcordoParcelas', save:[{id:pid, status:'Pago', dataPagamento:o.dataPagamento, valorPago:o.valorPago}]}];
-      if (o.gerar) ops.push({table:'Lancamentos', save:[{tipo: rec?'Receita':'Despesa', status:'Pago', descricao:`Acordo ${a.pessoa} · ${p.numero}/${a.nParcelas}`, valor:o.valorPago, data:o.dataPagamento, competencia:o.dataPagamento.slice(0,7), categoriaId:o.categoriaId, centroCustoId:a.centroCustoId, contaId:o.contaId, origem:'Acordo', refId:pid}]});
+      const baseL = {status:'Pago', data:o.dataPagamento, competencia:o.dataPagamento.slice(0,7), centroCustoId:a.centroCustoId, contaId:o.contaId, origem:'Acordo', refId:pid};
+      const nomeA = `Acordo ${a.pessoa} · ${p.numero}/${a.nParcelas}`;
+      if (o.gerar && !rec && a.ativoId){
+        const principal = r2(Math.min(num(o.valorPago), num(p.valor))), extra = r2(num(o.valorPago) - principal);
+        const ls = [Object.assign({}, baseL, {tipo:'Investimento', ativoId:a.ativoId, descricao:nomeA, valor:principal})];
+        if (extra > 0) ls.push(Object.assign({}, baseL, {tipo:'Despesa', categoriaId:o.categoriaId, descricao:nomeA + ' · multa e juros', valor:extra}));
+        ops.push({table:'Lancamentos', save:ls});
+      } else if (o.gerar) ops.push({table:'Lancamentos', save:[Object.assign({}, baseL, {tipo: rec?'Receita':'Despesa', descricao:nomeA, valor:o.valorPago, categoriaId:o.categoriaId})]});
       const rest = acordoParcelas(a.id).filter(x => x.id !== pid && x.status !== 'Pago');
       if (!rest.length) ops.push({table:'Acordos', save:[{id:a.id, status:'Encerrado'}]});
       await commit(ops); toast('Registrado'); render(); if (after) setTimeout(after, 50);
