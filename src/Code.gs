@@ -23,7 +23,8 @@ const SCHEMA = {
     'contaId', 'faturaRef', 'parcelaAtual', 'parcelaTotal', 'grupoParcela', 'status', 'origem', 'refId',
     'obs', 'criadoEm', 'criadoPor', 'alteradoPor', 'ativoId', 'aporteTipo'],
   Ativos: ['id', 'nome', 'tipo', 'centroCustoId', 'local', 'dataAquisicao', 'valorInvestido', 'valorAtual',
-    'dataAvaliacao', 'ativo', 'obs', 'taxaMensal'],
+    'dataAvaliacao', 'ativo', 'obs', 'taxaMensal', 'indice', 'indicePct', 'taxaExtraAno'],
+  Indices: ['id', 'indice', 'mes', 'valor'],
   Avaliacoes: ['id', 'ativoId', 'data', 'valor', 'obs'],
   Rendimentos: ['id', 'ativoId', 'mes', 'saldo', 'aporte', 'resgate', 'rendimento', 'obs'],
   Dividas: ['id', 'nome', 'credor', 'centroCustoId', 'ativoId', 'valorFinanciado', 'taxaMensal', 'nParcelas',
@@ -39,7 +40,10 @@ const SCHEMA = {
 const NUMERIC = ['valor', 'parcelaAtual', 'parcelaTotal', 'valorInvestido', 'valorAtual', 'saldo', 'aporte',
   'resgate', 'rendimento', 'valorFinanciado', 'taxaMensal', 'nParcelas', 'numero', 'valorParcela',
   'amortizacao', 'juros', 'outros', 'saldoDevedor', 'valorPago', 'amortizacaoExtra', 'valorTotal',
-  'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'diaFechamento', 'diaVencimento', 'limite'];
+  'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'diaFechamento', 'diaVencimento', 'limite', 'indicePct', 'taxaExtraAno'];
+
+// Índices de correção: variação % mensal, buscada no Banco Central (SGS) uma vez por dia.
+const INDICES_SGS = { 'IPCA': 433, 'INPC': 188, 'IGP-M': 189, 'IGP-DI': 190, 'INCC-DI': 192, 'INCC-M': 7456, 'CDI': 4391, 'Selic': 4390 };
 
 // ---------------------------------------------------------------- API (site no GitHub Pages)
 // O site manda um POST com { acao, token, args }. O token é o login do Google da pessoa;
@@ -59,7 +63,8 @@ function doPost(e) {
     USUARIO_ATUAL = email;
     const args = req.args || [];
     let dados;
-    if (req.acao === 'getAll') dados = getAll_();
+    if (req.acao === 'getAll') { try { atualizarIndices_(false); } catch (x) { } dados = getAll_(); }
+    else if (req.acao === 'atualizarIndices') dados = atualizarIndices_(true) || readTable_('Indices');
     else if (req.acao === 'batch') dados = batch_(args[0]);
     else throw new Error('Ação desconhecida: ' + req.acao);
     return json_({ ok: true, dados: dados });
@@ -73,6 +78,49 @@ function doPost(e) {
 function autorizar() {
   UrlFetchApp.fetch('https://oauth2.googleapis.com/tokeninfo?id_token=teste', { muteHttpExceptions: true });
   return setup();
+}
+
+function atualizarIndices_(forcar) {
+  const props = PropertiesService.getScriptProperties();
+  const hoje = Utilities.formatDate(new Date(), 'America/Sao_Paulo', 'yyyy-MM-dd');
+  if (!forcar && props.getProperty('INDICES_EM') === hoje) return null;
+  const nomes = Object.keys(INDICES_SGS);
+  const ini = '01/01/' + (new Date().getFullYear() - 10);
+  const resps = UrlFetchApp.fetchAll(nomes.map(function (n) {
+    return { url: 'https://api.bcb.gov.br/dados/serie/bcdata.sgs.' + INDICES_SGS[n] + '/dados?formato=json&dataInicial=' + ini, muteHttpExceptions: true };
+  }));
+  const antigos = readTable_('Indices');
+  const rows = [];
+  nomes.forEach(function (n, i) {
+    let ok = false;
+    try {
+      if (resps[i].getResponseCode() === 200) {
+        JSON.parse(resps[i].getContentText()).forEach(function (p) {
+          const d = String(p.data).split('/'); // dd/MM/yyyy
+          const mes = d[2] + '-' + d[1];
+          rows.push([n + '_' + mes, n, mes, Number(String(p.valor).replace(',', '.'))]);
+        });
+        ok = true;
+      }
+    } catch (x) { ok = false; }
+    if (!ok) antigos.filter(function (r) { return r.indice === n; }).forEach(function (r) { rows.push([r.id, r.indice, r.mes, r.valor]); });
+  });
+  const sh = sheet_('Indices');
+  const head = headers_(sh);
+  if (sh.getLastRow() > 1) sh.getRange(2, 1, sh.getLastRow() - 1, Math.max(head.length, 4)).clearContent();
+  if (rows.length) {
+    sh.getRange(2, 1, rows.length, 4).setNumberFormat('@');
+    sh.getRange(2, 1, rows.length, 4).setValues(rows.map(function (r) { return [r[0], r[1], r[2], String(r[3])]; }));
+  }
+  props.setProperty('INDICES_EM', hoje);
+  return readTable_('Indices');
+}
+
+// Rode pelo editor para buscar os índices agora e conferir.
+function testarIndices() {
+  const r = atualizarIndices_(true) || [];
+  Logger.log(r.length + ' linhas; últimos: ' + JSON.stringify(r.slice(-8)));
+  return r.length;
 }
 
 function json_(o) {
