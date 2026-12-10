@@ -24,7 +24,7 @@ const SCHEMA = {
     'obs', 'criadoEm', 'criadoPor', 'alteradoPor', 'ativoId', 'aporteTipo', 'valorPrevisto'],
   Recorrentes: ['id', 'descricao', 'tipo', 'valor', 'dia', 'categoriaId', 'centroCustoId', 'contaId', 'inicio', 'fim', 'ativo', 'obs'],
   Ativos: ['id', 'nome', 'tipo', 'centroCustoId', 'local', 'dataAquisicao', 'valorInvestido', 'valorAtual',
-    'dataAvaliacao', 'ativo', 'obs', 'taxaMensal', 'indice', 'indicePct', 'taxaExtraAno'],
+    'dataAvaliacao', 'ativo', 'obs', 'taxaMensal', 'indice', 'indicePct', 'taxaExtraAno', 'dataVenda', 'valorVenda'],
   Indices: ['id', 'indice', 'mes', 'valor'],
   SaldosConta: ['id', 'contaId', 'data', 'saldo', 'obs'],
   Avaliacoes: ['id', 'ativoId', 'data', 'valor', 'obs'],
@@ -42,7 +42,7 @@ const SCHEMA = {
 const NUMERIC = ['valor', 'parcelaAtual', 'parcelaTotal', 'valorInvestido', 'valorAtual', 'saldo', 'aporte',
   'resgate', 'rendimento', 'valorFinanciado', 'taxaMensal', 'nParcelas', 'numero', 'valorParcela',
   'amortizacao', 'juros', 'outros', 'saldoDevedor', 'valorPago', 'amortizacaoExtra', 'valorTotal',
-  'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'diaFechamento', 'diaVencimento', 'limite', 'indicePct', 'taxaExtraAno', 'valorPrevisto', 'dia'];
+  'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'diaFechamento', 'diaVencimento', 'limite', 'indicePct', 'taxaExtraAno', 'valorPrevisto', 'dia', 'valorVenda'];
 
 // Índices de correção: variação % mensal, buscada no Banco Central (SGS) uma vez por dia.
 const INDICES_SGS = { 'IPCA': 433, 'INPC': 188, 'IGP-M': 189, 'IGP-DI': 190, 'INCC-DI': 192, 'INCC-M': 7456, 'CDI': 4391, 'Selic': 4390 };
