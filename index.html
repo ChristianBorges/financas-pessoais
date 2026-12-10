@@ -144,7 +144,7 @@ tr.late td{background:#fff8f7}
    Sem API_URL configurado, roda em modo demonstração (dados fictícios).
    ====================================================================== */
 const IS_API = /^https:\/\/script\.google\.com\/macros\/s\/[\w-]+\/exec$/.test(API_URL);
-const TABLES = ['CentrosCusto','Categorias','Contas','Lancamentos','Ativos','Avaliacoes','Indices','SaldosConta','Rendimentos','Dividas','DividaParcelas','Acordos','AcordoParcelas','Usuarios'];
+const TABLES = ['CentrosCusto','Categorias','Contas','Lancamentos','Ativos','Avaliacoes','Indices','SaldosConta','Recorrentes','Rendimentos','Dividas','DividaParcelas','Acordos','AcordoParcelas','Usuarios'];
 let DB = {}; TABLES.forEach(t => DB[t] = []);
 
 let TOKEN = '';
@@ -577,7 +577,7 @@ function patrimonio(){
    Navegação
    ====================================================================== */
 const VIEWS = [
-  ['painel','Painel'],['lanc','Lançamentos'],['fatura','Importar fatura'],['venc','Vencimentos'],
+  ['painel','Painel'],['lanc','Lançamentos'],['rec','Contas fixas'],['fatura','Importar fatura'],['venc','Vencimentos'],
   ['patr','Patrimônio'],['div','Financiamentos'],['acordos','Acordos'],['cad','Cadastros']
 ];
 const S = { view:'painel', mes: curYM(), lf:{tipo:'', cc:'', cat:'', conta:'', q:'', status:''}, fat:null, vH:'90', patrTipo:'' };
@@ -588,7 +588,7 @@ function renderNav(){
 function render(){
   renderNav();
   const el = document.getElementById('app');
-  const f = {painel:vPainel, lanc:vLanc, fatura:vFatura, venc:vVenc, patr:vPatr, div:vDiv, acordos:vAcordos, cad:vCad}[S.view];
+  const f = {painel:vPainel, lanc:vLanc, rec:vRec, fatura:vFatura, venc:vVenc, patr:vPatr, div:vDiv, acordos:vAcordos, cad:vCad}[S.view];
   el.innerHTML = f();
   if (S.view === 'fatura') bindFatura();
 }
@@ -954,9 +954,9 @@ function vLanc(){
     <td>${sel(l.tipo==='Receita'?'catR':l.tipo==='Despesa'?'catD':'cat', l.categoriaId, `onchange="quickSet('${l.id}','categoriaId',this.value)"`)}</td>
     <td>${sel('cc', l.centroCustoId, `onchange="quickSet('${l.id}','centroCustoId',this.value)"`)}</td>
     <td class="small">${esc(nameOf('Contas', l.contaId))}</td>
-    <td class="n ${l.tipo==='Receita'?'pos':l.tipo==='Despesa'?'neg':''}">${brl(l.valor)}</td>
+    <td class="n ${l.tipo==='Receita'?'pos':l.tipo==='Despesa'?'neg':''}">${brl(l.valor)}${l.status==='Pago' && num(l.valorPrevisto) && Math.abs(num(l.valorPrevisto)-num(l.valor))>=0.01 ? `<div class="small muted">previsto ${brl(l.valorPrevisto)}</div>` : ''}</td>
     <td>${l.status==='Previsto'?'<span class="pill warn">Previsto</span>':'<span class="pill good">Pago</span>'}</td>
-    <td class="n"><button class="ghost sm" onclick="editLanc('${l.id}')">Editar</button></td></tr>`).join('') : `<tr><td colspan="8" class="empty">Nenhum lançamento</td></tr>`}
+    <td class="n" style="white-space:nowrap">${l.status==='Previsto' && !(isCard(l.contaId) && l.parcelaTotal) ? `<button class="sm" onclick="baixarLanc('${l.id}')">Baixar</button>` : ''}<button class="ghost sm" onclick="editLanc('${l.id}')">Editar</button></td></tr>`).join('') : `<tr><td colspan="8" class="empty">Nenhum lançamento</td></tr>`}
   </tbody></table></div>`;
 }
 async function quickSet(id, key, val){
@@ -1292,7 +1292,121 @@ function baixadosRecentes(){
     ${out.length ? `<table><tbody>${out.slice(0,15).map(o => `<tr><td style="width:78px">${dBR(o.data)}</td><td>${esc(o.desc)}<div class="small muted">${o.l ? `virou ${o.l.tipo === 'Receita' ? 'receita' : o.l.tipo === 'Investimento' ? 'pagamento de bem' : 'despesa'} em <a href="#" onclick="S.mes='${competenciaDe(o.l)}';document.getElementById('mesGlobal').value=S.mes;S.lf={tipo:'',cc:'',cat:'',conta:'',q:'',status:''};go('lanc');return false">Lançamentos · ${ymBR(competenciaDe(o.l))}</a>` : 'sem lançamento (só marcado na parcela)'}</div></td><td class="n ${o.rec?'pos':'neg'}">${o.rec?'+':'−'} ${brl(o.valor)}</td></tr>`).join('')}</tbody></table>` : '<div class="empty">Nada baixado recentemente</div>'}
     <p class="small muted">Ao receber uma parcela, ela sai daqui de Vencimentos, fica como paga no acordo e vira receita em Lançamentos no mês da data do recebimento (entra no Painel e no Caixa).</p></div>`;
 }
-async function baixarLanc(id){ await commit([{table:'Lancamentos', save:[{id, status:'Pago'}]}]); toast('Baixado'); render(); }
+
+/* ======================================================================
+   CONTAS FIXAS (recorrentes): previsão todo mês, baixa com o valor real
+   ====================================================================== */
+const REC_MESES_A_FRENTE = 3;
+const recId = (rid, ym) => `rec_${rid}_${ym}`;
+function recData(r, ym){ const [y,m] = ym.split('-').map(Number); const last = new Date(y, m, 0).getDate(); return `${ym}-${pad(Math.min(Math.max(num(r.dia)||1,1), last))}`; }
+function recLanc(r, ym){
+  return {id: recId(r.id, ym), tipo: r.tipo || 'Despesa', status:'Previsto', descricao: r.descricao, valor: num(r.valor), valorPrevisto: num(r.valor),
+    data: recData(r, ym), competencia: ym, faturaRef: isCard(r.contaId) ? ym : '', categoriaId: r.categoriaId || '', centroCustoId: r.centroCustoId || '',
+    contaId: r.contaId || '', origem:'Recorrente', refId: r.id};
+}
+function recMeses(r){
+  const out = [], hoje = curYM(), ini = String(r.inicio || '').slice(0,7) || hoje, fim = String(r.fim || '').slice(0,7);
+  let ym = ini > hoje ? ini : hoje;
+  for (let k = 0; k <= REC_MESES_A_FRENTE; k++, ym = addMonthsYM(ym, 1)){ if (fim && ym > fim) break; if (ym > addMonthsYM(hoje, REC_MESES_A_FRENTE)) break; out.push(ym); }
+  return out;
+}
+/* cria as previsões que faltam (id fixo por mês: não duplica mesmo com duas pessoas usando) */
+async function gerarRecorrentes(){
+  const novos = [];
+  DB.Recorrentes.filter(isOn).forEach(r => recMeses(r).forEach(ym => { if (!byId('Lancamentos', recId(r.id, ym))) novos.push(recLanc(r, ym)); }));
+  if (novos.length) await commit([{table:'Lancamentos', save:novos}]);
+}
+const recLancs = rid => DB.Lancamentos.filter(l => l.origem === 'Recorrente' && l.refId === rid);
+function recResumo(r){
+  const ls = recLancs(r.id).slice().sort((a,b) => String(b.competencia).localeCompare(String(a.competencia)));
+  const pagos = ls.filter(l => l.status === 'Pago');
+  const ult = pagos.slice(0, 6);
+  const media = ult.length ? ult.reduce((s,l) => s + num(l.valor), 0) / ult.length : null;
+  const abertos = ls.filter(l => l.status === 'Previsto' && String(l.data) <= todayISO());
+  return {ls, pagos, ult, media, abertos, prox: ls.filter(l => l.status === 'Previsto').sort((a,b) => String(a.data).localeCompare(String(b.data)))[0]};
+}
+function vRec(){
+  const rs = DB.Recorrentes.slice().sort((a,b) => (isOn(b)-isOn(a)) || (a.tipo||'').localeCompare(b.tipo||'') || String(a.descricao).localeCompare(String(b.descricao)));
+  const mes = S.mes;
+  const doMes = DB.Lancamentos.filter(l => l.origem === 'Recorrente' && competenciaDe(l) === mes);
+  const prevD = doMes.filter(l => l.tipo !== 'Receita').reduce((s,l) => s + (num(l.valorPrevisto) || num(l.valor)), 0);
+  const realD = doMes.filter(l => l.tipo !== 'Receita' && l.status === 'Pago').reduce((s,l) => s + num(l.valor), 0);
+  const prevPagos = doMes.filter(l => l.tipo !== 'Receita' && l.status === 'Pago').reduce((s,l) => s + (num(l.valorPrevisto) || num(l.valor)), 0);
+  const falta = doMes.filter(l => l.tipo !== 'Receita' && l.status === 'Previsto').reduce((s,l) => s + num(l.valor), 0);
+  return `
+  <div class="row" style="margin-bottom:14px"><div><h1>Contas fixas</h1><p class="sub" style="margin:0">Cadastre uma vez com o valor estimado. Todo mês a previsão aparece sozinha; na baixa tu coloca o valor que realmente veio.</p></div><div class="sp"></div><button class="pri" onclick="editRec()">+ Nova conta fixa</button></div>
+  <div class="kpis card" style="margin-bottom:14px"><div><span>Previsto em ${ymBR(mes)}</span><b>${brl(prevD)}</b></div><div><span>Já pago</span><b>${brl(realD)}</b>${prevPagos?`<em class="small ${realD>prevPagos?'neg':'pos'}" style="display:block;font-style:normal">${realD>prevPagos?'+':''}${brl(realD-prevPagos)} vs previsto</em>`:''}</div><div><span>Falta pagar</span><b class="neg">${brl(falta)}</b></div></div>
+  <div class="tbl"><table><thead><tr><th>Conta</th><th>Tipo</th><th class="n">Estimado</th><th>Vence</th><th>Categoria · centro de custo</th><th class="n">Média real (últ. 6)</th><th>${ymBR(mes)}</th><th></th></tr></thead><tbody>
+  ${rs.length ? rs.map(r => { const x = recResumo(r), l = x.ls.find(l => competenciaDe(l) === mes);
+    const est = num(r.valor), md = x.media, dif = md == null ? 0 : md - est;
+    const cel = !l ? '<span class="muted small">—</span>' : l.status === 'Pago' ? `<b>${brl(l.valor)}</b> <span class="pill good">pago</span>` : `<button class="sm" onclick="baixarLanc('${l.id}')">Dar baixa · ${brl(l.valor)}</button>`;
+    return `<tr class="${isOn(r)?'':'off'}"><td><b>${esc(r.descricao)}</b>${r.obs?`<div class="small muted">${esc(r.obs)}</div>`:''}</td><td>${esc(r.tipo||'Despesa')}</td><td class="n">${brl(est)}</td><td class="small">dia ${num(r.dia)||1}${nameOf('Contas', r.contaId)?' · '+esc(nameOf('Contas', r.contaId)):''}</td><td class="small">${esc([nameOf('Categorias', r.categoriaId), nameOf('CentrosCusto', r.centroCustoId)].filter(Boolean).join(' · '))}</td>
+      <td class="n">${md == null ? '<span class="muted small">sem baixas</span>' : `${brl(md)}${Math.abs(dif) >= 0.01 && est ? `<div class="small ${dif>0?'neg':'pos'}">${dif>0?'+':''}${pct(dif/est*100)} do estimado</div>` : ''}`}</td>
+      <td>${cel}</td><td class="n"><button class="ghost sm" onclick="histRec('${r.id}')">Histórico</button><button class="ghost sm" onclick="editRec('${r.id}')">Editar</button></td></tr>`; }).join('')
+    : `<tr><td colspan="8" class="empty">Nenhuma conta fixa. Ex.: energia, água, internet, condomínio, escola, salário.</td></tr>`}
+  </tbody></table></div>
+  <p class="small muted">As previsões são criadas para o mês atual e os próximos ${REC_MESES_A_FRENTE} meses. Elas entram em Vencimentos e no Caixa ("falta pagar"). Se a média real ficar longe do estimado, ajuste o valor em Editar: as previsões futuras são atualizadas.</p>`;
+}
+function editRec(id){
+  const r = id ? byId('Recorrentes', id) : {tipo:'Despesa', dia:10, inicio: curYM(), ativo:true};
+  const w = formModal({title: id ? 'Editar conta fixa' : 'Nova conta fixa', value: Object.assign({}, r), fields:[
+    {k:'descricao', l:'Descrição', req:true, full:true, ph:'Ex.: Energia elétrica, Internet, Condomínio, Salário'},
+    {k:'tipo', l:'Tipo', t:'select', opts:['Despesa','Receita']},
+    {k:'valor', l:'Valor estimado por mês (R$)', t:'money', req:true},
+    {k:'dia', l:'Dia do vencimento', t:'num', req:true},
+    {k:'contaId', l:'Conta / cartão', t:'kind', kind:'conta', help:'se cai no cartão, a previsão entra na fatura do mês'},
+    {k:'categoriaId', l:'Categoria', t:'kind', kind:'cat'},
+    {k:'centroCustoId', l:'Centro de custo', t:'kind', kind:'cc'},
+    {k:'inicio', l:'Começa em (mês)', t:'month'},
+    {k:'fim', l:'Termina em (mês, opcional)', t:'month', help:'vazio = sem fim'},
+    {k:'ativo', l:'Situação', t:'check', cl:'ativa (desmarque para parar de prever)'},
+    {k:'obs', l:'Observação', t:'textarea', full:true},
+  ], onSave: async o => {
+    o.id = id || uid();
+    const ops = [{table:'Recorrentes', save:[o]}];
+    // previsões futuras ainda em aberto acompanham a mudança (ou somem, se desativada)
+    const abertas = recLancs(o.id).filter(l => l.status === 'Previsto' && String(l.competencia) >= curYM());
+    if (!isOn(o)) ops.push({table:'Lancamentos', del: abertas.map(l => l.id)});
+    else {
+      const meses = recMeses(o);
+      ops.push({table:'Lancamentos', del: abertas.filter(l => !meses.includes(String(l.competencia))).map(l => l.id)});
+      ops.push({table:'Lancamentos', save: abertas.filter(l => meses.includes(String(l.competencia))).map(l => recLanc(o, String(l.competencia)))});
+    }
+    await commit(ops); await gerarRecorrentes(); toast('Salvo'); render();
+  }, extraHtml: id ? `<div style="margin-top:12px"><button class="danger sm" id="delR">Excluir conta fixa</button></div>` : ''});
+  if (id) w.querySelector('#delR').onclick = async () => {
+    if (!await confirmModal('Excluir', 'Excluir esta conta fixa e as previsões ainda em aberto? O que já foi pago continua em Lançamentos.')) return;
+    await commit([{table:'Lancamentos', del: recLancs(id).filter(l => l.status === 'Previsto').map(l => l.id)}, {table:'Recorrentes', del:[id]}]); closeModal(w); render();
+  };
+}
+function histRec(id){
+  const r = byId('Recorrentes', id), x = recResumo(r);
+  const w = openModal(`<h3>${esc(r.descricao)}</h3><p class="small muted" style="margin-top:-8px">Estimado ${brl(r.valor)} por mês${x.media!=null?` · média real ${brl(x.media)}`:''}</p>
+  ${x.ls.length ? `<div class="tbl"><table><thead><tr><th>Mês</th><th>Vencimento</th><th class="n">Previsto</th><th class="n">Real</th><th class="n">Diferença</th><th></th></tr></thead><tbody>${x.ls.map(l => { const pv = num(l.valorPrevisto) || num(l.valor), rv = l.status === 'Pago' ? num(l.valor) : null; return `<tr><td>${ymBR(competenciaDe(l))}</td><td>${dBR(l.data)}</td><td class="n">${brl(pv)}</td><td class="n">${rv==null?'<span class="pill warn">em aberto</span>':brl(rv)}</td><td class="n ${rv==null?'':rv>pv?'neg':'pos'}">${rv==null?'':(rv>pv?'+':'')+brl(rv-pv)}</td><td class="n">${l.status==='Previsto'?`<button class="sm" data-b="${l.id}">Dar baixa</button>`:''}</td></tr>`; }).join('')}</tbody></table></div>` : '<div class="empty">Sem lançamentos ainda</div>'}
+  <div class="mfoot"><button class="pri" data-a="1">Fechar</button></div>`, {wide:true});
+  w.querySelector('[data-a="1"]').onclick = () => closeModal(w);
+  w.querySelectorAll('[data-b]').forEach(b => b.onclick = () => { closeModal(w); baixarLanc(b.dataset.b, () => histRec(id)); });
+}
+/* dar baixa: confirma o valor real, a data e a conta */
+function baixarLanc(id, after){
+  const l = byId('Lancamentos', id); if (!l) return;
+  const pv = num(l.valorPrevisto) || num(l.valor), hoje = todayISO();
+  const rec = l.tipo === 'Receita';
+  const w = formModal({title:`${rec?'Receber':'Dar baixa'} · ${l.descricao}`, value:{valor: num(l.valor), data: l.data && l.data <= hoje ? l.data : hoje, contaId: l.contaId},
+    extraHtml:`<p class="small muted" style="margin-top:12px">Previsto: <b>${brl(pv)}</b> · ${ymBR(competenciaDe(l))}. Coloque o valor que realmente ${rec?'entrou':'foi pago'}.</p><p class="small" id="bxDif"></p>`,
+    fields:[
+      {k:'valor', l:`Valor ${rec?'recebido':'pago'} (R$)`, t:'money', req:true},
+      {k:'data', l:'Data', t:'date', req:true},
+      {k:'contaId', l:'Conta / cartão', t:'kind', kind:'conta'},
+    ], onSave: async o => {
+      await commit([{table:'Lancamentos', save:[{id, status:'Pago', valor:num(o.valor), valorPrevisto: pv, data:o.data, contaId:o.contaId}]}]);
+      toast('Baixado'); render(); if (after) setTimeout(after, 50);
+    }});
+  const inp = w.querySelector('[name="valor"]'), dif = w.querySelector('#bxDif');
+  const upd = () => { const v = num(inp.value), d = v - pv; dif.textContent = Math.abs(d) < 0.01 ? 'igual ao previsto' : `${d>0?'+':''}${brl(d)} em relação ao previsto`; dif.className = 'small ' + (Math.abs(d) < 0.01 ? 'muted' : (d > 0) !== rec ? 'neg' : 'pos'); };
+  if (inp){ inp.addEventListener('input', upd); upd(); }
+}
+
 
 /* ======================================================================
    PATRIMÔNIO
@@ -1738,7 +1852,7 @@ function demoSeed(){
 document.getElementById('mesGlobal').value = S.mes;
 document.getElementById('mesGlobal').onchange = e => { S.mes = e.target.value || curYM(); render(); };
 (async () => {
-  try { await loadAll(); render(); if (!IS_API) toast('Modo demonstração (dados fictícios)'); }
+  try { await loadAll(); render(); if (!IS_API) toast('Modo demonstração (dados fictícios)'); try { await gerarRecorrentes(); render(); } catch(e){ console.warn(e); } }
   catch(e){ document.getElementById('app').innerHTML = `<div class="card empty">Erro ao carregar: ${esc(e.message||e)}</div>`; }
 })();
 </script>
