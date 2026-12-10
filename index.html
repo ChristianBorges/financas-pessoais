@@ -911,32 +911,40 @@ function legend(series){ if (series.length < 2) return ''; return `<div class="c
 function tableView(labels, series, extra){
   return `<details class="ctab"><summary>ver tabela</summary><table><thead><tr><th>Mês</th>${series.map(s => `<th class="n">${esc(s.name)}</th>`).join('')}${(extra||[]).map(e => `<th class="n">${esc(e.name)}</th>`).join('')}</tr></thead><tbody>${labels.map((l,i) => `<tr><td>${esc(l)}</td>${series.map(s => `<td class="n">${brl(s.values[i])}</td>`).join('')}${(extra||[]).map(e => `<td class="n">${brl(e.values[i])}</td>`).join('')}</tr>`).join('')}</tbody></table></details>`;
 }
-function lineChart(id, labels, series, extra){
+/* faixa "previsão" a partir do índice fut (meses futuros) */
+function futBand(n, fut){
+  if (fut == null || fut >= n) return '';
+  const iw = CH_W - CH_P.l - CH_P.r, x0 = CH_P.l + iw*fut/n;
+  return `<rect x="${x0}" y="${CH_P.t}" width="${CH_W - CH_P.r - x0}" height="${CH_H - CH_P.t - CH_P.b}" fill="#f4f1ec"/><text x="${x0+6}" y="${CH_P.t+12}" class="cy" style="text-anchor:start">previsão →</text>`;
+}
+function lineChart(id, labels, series, extra, fut){
   const all = series.flatMap(s => s.values);
   const sc = niceScale(Math.min(0, ...all), Math.max(...all));
   const iw = CH_W - CH_P.l - CH_P.r, ih = CH_H - CH_P.t - CH_P.b;
   const x = i => CH_P.l + iw*(i+0.5)/labels.length, y = v => CH_P.t + ih*(1 - (v - sc.lo)/(sc.hi - sc.lo));
-  CH[id] = {labels, series, extra, x, kind:'line', W: CH_W};
-  const paths = series.map(s => `<path d="${s.values.map((v,i) => (i?'L':'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ')}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`
+  CH[id] = {labels, series, extra, x, kind:'line', W: CH_W, fut};
+  const seg = (s, a, b, dash) => b - a < 1 ? '' : `<path d="${s.values.slice(a, b+1).map((v,k) => (k?'L':'M') + x(a+k).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ')}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"${dash?' stroke-dasharray="5 5"':''}/>`;
+  const last = labels.length - 1, cut = fut == null || fut > last ? last : Math.max(fut - 1, 0);
+  const paths = series.map(s => seg(s, 0, cut, false) + (cut < last ? seg(s, cut, last, true) : '')
     + `<circle cx="${x(s.values.length-1)}" cy="${y(s.values[s.values.length-1])}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"/>`).join('');
-  return `<div class="chart" data-ch="${id}">${legend(series)}<svg viewBox="0 0 ${CH_W} ${CH_H}" preserveAspectRatio="none" onpointermove="chHover(event,'${id}')" onpointerleave="chOut('${id}')">${chartFrame(id, labels, sc.ticks, y)}<line class="cx-h" x1="0" x2="0" y1="${CH_P.t}" y2="${CH_H-CH_P.b}" visibility="hidden"/>${paths}<g class="dots"></g><rect x="${CH_P.l}" y="0" width="${iw}" height="${CH_H}" fill="transparent"/></svg><div class="ctip" hidden></div>${tableView(labels, series, extra)}</div>`;
+  return `<div class="chart" data-ch="${id}">${legend(series)}<svg viewBox="0 0 ${CH_W} ${CH_H}" preserveAspectRatio="none" onpointermove="chHover(event,'${id}')" onpointerleave="chOut('${id}')">${futBand(labels.length, fut)}${chartFrame(id, labels, sc.ticks, y)}<line class="cx-h" x1="0" x2="0" y1="${CH_P.t}" y2="${CH_H-CH_P.b}" visibility="hidden"/>${paths}<g class="dots"></g><rect x="${CH_P.l}" y="0" width="${iw}" height="${CH_H}" fill="transparent"/></svg><div class="ctip" hidden></div>${tableView(labels, series, extra)}</div>`;
 }
-function columnChart(id, labels, series, extra){
+function columnChart(id, labels, series, extra, fut){
   const all = series.flatMap(s => s.values);
   const sc = niceScale(Math.min(0, ...all), Math.max(...all));
   const iw = CH_W - CH_P.l - CH_P.r, ih = CH_H - CH_P.t - CH_P.b;
   const y = v => CH_P.t + ih*(1 - (v - sc.lo)/(sc.hi - sc.lo));
   const band = iw / labels.length, bw = Math.min(16, (band*0.7 - 2) / series.length);
-  CH[id] = {labels, series, extra, x: i => CH_P.l + band*(i+0.5), kind:'col', W: CH_W};
+  CH[id] = {labels, series, extra, x: i => CH_P.l + band*(i+0.5), kind:'col', W: CH_W, fut};
   const r = 3, bars = labels.map((_, i) => series.map((s, k) => {
     const v = s.values[i]; if (!v) return '';
     const x0 = CH_P.l + band*(i+0.5) - (series.length*bw + (series.length-1)*2)/2 + k*(bw+2), top = y(Math.max(v,0)), bot = y(Math.min(v,0)), h = Math.max(bot - top, 1);
     const rr = Math.min(r, h, bw/2);
     return v >= 0
-      ? `<path d="M${x0},${bot} V${top+rr} Q${x0},${top} ${x0+rr},${top} H${x0+bw-rr} Q${x0+bw},${top} ${x0+bw},${top+rr} V${bot} Z" fill="${s.color}"/>`
-      : `<path d="M${x0},${top} V${bot-rr} Q${x0},${bot} ${x0+rr},${bot} H${x0+bw-rr} Q${x0+bw},${bot} ${x0+bw},${bot-rr} V${top} Z" fill="${s.color}"/>`;
+      ? `<path d="M${x0},${bot} V${top+rr} Q${x0},${top} ${x0+rr},${top} H${x0+bw-rr} Q${x0+bw},${top} ${x0+bw},${top+rr} V${bot} Z" fill="${s.color}"${fut!=null&&i>=fut?' fill-opacity=".45"':''}/>`
+      : `<path d="M${x0},${top} V${bot-rr} Q${x0},${bot} ${x0+rr},${bot} H${x0+bw-rr} Q${x0+bw},${bot} ${x0+bw},${bot-rr} V${top} Z" fill="${s.color}"${fut!=null&&i>=fut?' fill-opacity=".45"':''}/>`;
   }).join('')).join('');
-  return `<div class="chart" data-ch="${id}">${legend(series)}<svg viewBox="0 0 ${CH_W} ${CH_H}" preserveAspectRatio="none" onpointermove="chHover(event,'${id}')" onpointerleave="chOut('${id}')">${chartFrame(id, labels, sc.ticks, y)}<rect class="cband" x="0" y="${CH_P.t}" width="${band}" height="${ih}" visibility="hidden"/>${bars}<rect x="${CH_P.l}" y="0" width="${iw}" height="${CH_H}" fill="transparent"/></svg><div class="ctip" hidden></div>${tableView(labels, series, extra)}</div>`;
+  return `<div class="chart" data-ch="${id}">${legend(series)}<svg viewBox="0 0 ${CH_W} ${CH_H}" preserveAspectRatio="none" onpointermove="chHover(event,'${id}')" onpointerleave="chOut('${id}')">${futBand(labels.length, fut)}${chartFrame(id, labels, sc.ticks, y)}<rect class="cband" x="0" y="${CH_P.t}" width="${band}" height="${ih}" visibility="hidden"/>${bars}<rect x="${CH_P.l}" y="0" width="${iw}" height="${CH_H}" fill="transparent"/></svg><div class="ctip" hidden></div>${tableView(labels, series, extra)}</div>`;
 }
 function chHover(ev, id){
   const c = CH[id]; if (!c) return; const CH_W = c.W;
@@ -951,7 +959,7 @@ function chHover(ev, id){
     const b = svg.querySelector('.cband'); const band = iw / n; b.setAttribute('x', CH_P.l + band*i); b.setAttribute('width', band); b.setAttribute('visibility', 'visible');
   }
   tip.textContent = '';
-  const t = document.createElement('div'); t.className = 'ctt'; t.textContent = c.labels[i]; tip.appendChild(t);
+  const t = document.createElement('div'); t.className = 'ctt'; t.textContent = c.labels[i] + (c.fut != null && i >= c.fut ? ' · previsto' : ''); tip.appendChild(t);
   [...c.series, ...(c.extra || [])].forEach(s => {
     const row = document.createElement('div'); row.className = 'ctr';
     const sw = document.createElement('i'); if (s.color) sw.style.background = s.color; else sw.className = 'no';
@@ -972,26 +980,36 @@ function chOut(id){
 }
 const COR = {s1:'#257de0', s2:'#f47230'};
 function graficosPainel(){
-  const n = S.chMeses || 12, meses = mesesAte(S.mes, n), labels = meses.map(ym => ymBR(ym));
-  const hoje = todayISO();
-  const pts = meses.map(ym => { const E = fimMes(ym); return patrimonioEm(E > hoje ? hoje : E); });
-  const fl = meses.map(fluxoMes);
+  const n = S.chMeses || 12, F = S.chFut == null ? 6 : S.chFut;
+  const hojeYM = curYM(), hoje = todayISO();
+  // com previsão ligada, o passado vai até o mês atual (mesmo se o mês escolhido for anterior)
+  const fimPass = F && S.mes < hojeYM ? hojeYM : S.mes;
+  const passado = mesesAte(fimPass, n);
+  const futMeses = F ? Array.from({length:F}, (_,k) => addMonthsYM(hojeYM, k+1)).filter(ym => ym > fimPass) : [];
+  const meses = passado.concat(futMeses), fut = futMeses.length ? passado.length : null;
+  const labels = meses.map(ymBR);
+  const P = futMeses.length ? previsao(F + 1, S.prevVar !== false) : null;
+  const pIdx = ym => P ? P.meses.indexOf(ym) : -1;
+  const pts = meses.map(ym => { if (ym > hojeYM && P){ return P.pat[pIdx(ym)]; } const E = fimMes(ym); return patrimonioEm(E > hoje ? hoje : E); });
+  const fl = meses.map(ym => { if (ym > hojeYM && P){ const f = P.fl[pIdx(ym)]; const g = k => f.L.filter(x => x.dir === 'out' && x.grupo === k).reduce((s,x) => s + x.valor, 0); const inv = g('Pagamentos de bens'); return {rec: f.ent, desp: f.sai - inv, inv}; } return fluxoMes(ym); });
   const tipos = {}; DB.Ativos.filter(isOn).forEach(a => { const v = ativoValor(a); if (v) tipos[a.tipo || 'Outro'] = (tipos[a.tipo || 'Outro'] || 0) + v; });
   const comp = Object.entries(tipos).map(([k,v]) => ({id:k, n:k, v})).sort((a,b) => b.v - a.v);
-  const sel = `<div class="seg">${[6,12,24].map(m => `<button class="${n===m?'on':''}" onclick="S.chMeses=${m};render()">${m} meses</button>`).join('')}</div>`;
+  const sel = `<div class="seg">${[6,12,24].map(m => `<button class="${n===m?'on':''}" onclick="S.chMeses=${m};render()">${m} meses</button>`).join('')}</div>
+    <div class="seg" title="meses de previsão à frente">${[0,6,12].map(m => `<button class="${F===m?'on':''}" onclick="S.chFut=${m};render()">${m ? '+' + m + ' previsão' : 'sem previsão'}</button>`).join('')}</div>`;
+  const nota = fut != null ? ' Meses em cinza: previsão (contas fixas, parcelas e média de gastos; detalhes em <a href="#" onclick="go(\'prev\');return false">Previsão</a>).' : '';
   return `
-  <div class="row" style="margin-top:18px"><h2 style="margin:0">Evolução</h2><div class="sp"></div>${sel}</div>
+  <div class="row" style="margin-top:18px;gap:8px"><h2 style="margin:0">Evolução</h2><div class="sp"></div>${sel}</div>
   <div class="grid g2" style="margin-top:10px">
     <div class="card"><h2>Patrimônio no fim de cada mês</h2>
-      ${lineChart('chPatr', labels, [{name:'Bens e investimentos', color:COR.s1, values: pts.map(p => p.bens)}, {name:'Patrimônio líquido', color:COR.s2, values: pts.map(p => p.liquido)}], [{name:'Dinheiro em conta', values: pts.map(p => p.caixa)}, {name:'Dívidas', values: pts.map(p => p.dividas)}, {name:'A receber', values: pts.map(p => p.receber)}])}
-      <p class="small muted">Líquido = bens + dinheiro em conta + a receber − dívidas (financiamentos e acordos). Não inclui faturas futuras do cartão. Para o futuro, veja <a href="#" onclick="go('prev');return false">Previsão</a>.</p></div>
+      ${lineChart('chPatr', labels, [{name:'Bens e investimentos', color:COR.s1, values: pts.map(p => p.bens)}, {name:'Patrimônio líquido', color:COR.s2, values: pts.map(p => p.liquido)}], [{name:'Dinheiro em conta', values: pts.map(p => p.caixa)}, {name:'Dívidas', values: pts.map(p => p.dividas)}, {name:'A receber', values: pts.map(p => p.receber)}], fut)}
+      <p class="small muted">Líquido = bens + dinheiro em conta + a receber − dívidas.${nota}</p></div>
     <div class="card"><h2>Receitas e despesas por mês</h2>
-      ${columnChart('chFluxo', labels, [{name:'Receitas', color:COR.s1, values: fl.map(f => f.rec)}, {name:'Despesas', color:COR.s2, values: fl.map(f => f.desp)}], [{name:'Pago em bens', values: fl.map(f => f.inv)}, {name:'Saldo', values: fl.map(f => f.rec - f.desp - f.inv)}])}
-      <p class="small muted">Por competência. Pagamentos de bens ficam fora das despesas (aparecem no detalhe).</p></div>
+      ${columnChart('chFluxo', labels, [{name:'Receitas', color:COR.s1, values: fl.map(f => f.rec)}, {name:'Despesas', color:COR.s2, values: fl.map(f => f.desp)}], [{name:'Pago em bens', values: fl.map(f => f.inv)}, {name:'Saldo', values: fl.map(f => f.rec - f.desp - f.inv)}], fut)}
+      <p class="small muted">Por competência. Pagamentos de bens (parcelas de terra, amortizações) ficam fora das despesas e aparecem no detalhe.</p></div>
   </div>
   <div class="grid g2" style="margin-top:14px">
     <div class="card"><h2>Composição dos bens hoje</h2>${barList(comp, i => `S.patrTipo='${i.id}';go('patr')`)}</div>
-    <div class="card"><h2>Saldo do mês (receitas − despesas − bens)</h2>${columnChart('chSaldo', labels, [{name:'Saldo', color:COR.s1, values: fl.map(f => f.rec - f.desp - f.inv)}])}</div>
+    <div class="card"><h2>Sobra ou falta no mês (receitas − despesas − bens)</h2>${columnChart('chSaldo', labels, [{name:'Saldo', color:COR.s1, values: fl.map(f => f.rec - f.desp - f.inv)}], null, fut)}</div>
   </div>`;
 }
 function vPainel(){
