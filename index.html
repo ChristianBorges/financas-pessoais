@@ -24,7 +24,7 @@ header{position:sticky;top:0;z-index:20;background:rgba(255,255,255,.88);backdro
 .brand{font-weight:700;font-size:16px;letter-spacing:-.01em;display:flex;align-items:center;gap:8px}
 .brand i{width:10px;height:10px;border-radius:3px;background:var(--acc);display:inline-block}
 nav{display:flex;gap:2px;flex-wrap:wrap;flex:1}
-nav button{border:0;background:none;padding:7px 11px;border-radius:9px;color:var(--ink2);font:inherit;font-weight:500;cursor:pointer}
+nav button{border:0;background:none;padding:7px 9px;font-size:14px;border-radius:9px;color:var(--ink2);font:inherit;font-weight:500;cursor:pointer}
 nav button:hover{background:#f1efec}
 nav button.on{background:var(--ink);color:#fff}
 main{max-width:1280px;margin:0 auto;padding:22px 20px 80px}
@@ -107,6 +107,8 @@ tr.late td{background:#fff8f7}
 .kpis.cx{flex-wrap:wrap;row-gap:12px}.kpis.cx em{display:block;font-style:normal;font-size:11px;color:var(--ink3);margin-top:2px}
 .kpis.cx b.big{font-size:22px}
 .alerta{background:var(--bad-soft);color:var(--bad);padding:8px 12px;border-radius:10px;margin:10px 0 0}
+.prevtab td,.prevtab th{white-space:nowrap;font-size:12.5px}.prevtab tr.sec td{background:#f6f5f3;font-weight:600;font-size:11px;text-transform:uppercase;letter-spacing:.04em;color:var(--ink2)}
+.prevtab tr.tot td{font-weight:600}.prevtab tr.big td{font-size:13.5px;border-top:2px solid var(--line)}
 .chart{position:relative}
 .chart svg{width:100%;height:230px;display:block;overflow:visible;touch-action:pan-y}
 .chart .cg{stroke:#efedea;stroke-width:1}.chart .cg.z{stroke:#d9d6d2}
@@ -570,15 +572,16 @@ function patrimonio(){
   DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => { const r = acordoResumo(a); if (a.direcao === 'Receber'){ if (!receberViraBem(a)) acReceber += r.aberto; } else acPagar += r.aberto; });
   const cartaoFuturo = DB.Lancamentos.filter(l => l.status === 'Previsto' && isCard(l.contaId)).reduce((s,l) => s + num(l.valor), 0);
   const dividas = fin + acPagar + cartaoFuturo;
-  return {ativos, fin, acPagar, acReceber, cartaoFuturo, dividas, liquido: ativos + acReceber - dividas};
+  const caixa = caixaEm(todayISO());
+  return {ativos, caixa, fin, acPagar, acReceber, cartaoFuturo, dividas, liquido: ativos + caixa + acReceber - dividas};
 }
 
 /* ======================================================================
    Navegação
    ====================================================================== */
 const VIEWS = [
-  ['painel','Painel'],['lanc','Lançamentos'],['rec','Contas fixas'],['fatura','Importar fatura'],['venc','Vencimentos'],
-  ['patr','Patrimônio'],['div','Financiamentos'],['acordos','Acordos'],['cad','Cadastros']
+  ['painel','Painel'],['lanc','Lançamentos'],['rec','Contas fixas'],['prev','Previsão'],['fatura','Fatura'],['venc','Vencimentos'],
+  ['patr','Patrimônio'],['div','Financiam.'],['acordos','Acordos'],['cad','Cadastros']
 ];
 const S = { view:'painel', mes: curYM(), lf:{tipo:'', cc:'', cat:'', conta:'', q:'', status:''}, fat:null, vH:'90', patrTipo:'' };
 function go(v){ S.view = v; render(); window.scrollTo(0,0); }
@@ -588,7 +591,7 @@ function renderNav(){
 function render(){
   renderNav();
   const el = document.getElementById('app');
-  const f = {painel:vPainel, lanc:vLanc, rec:vRec, fatura:vFatura, venc:vVenc, patr:vPatr, div:vDiv, acordos:vAcordos, cad:vCad}[S.view];
+  const f = {painel:vPainel, lanc:vLanc, rec:vRec, prev:vPrev, fatura:vFatura, venc:vVenc, patr:vPatr, div:vDiv, acordos:vAcordos, cad:vCad}[S.view];
   el.innerHTML = f();
   if (S.view === 'fatura') bindFatura();
 }
@@ -642,6 +645,12 @@ function projecaoMes(ym){
   vencimentos().forEach(v => { if (v.origem === 'Cartão' || !v.data || v.data > fim) return; if (v.dir === 'Receber') receber += v.valor; else pagar += v.valor; itens.push(v); });
   faturasCartao().forEach(f => { if (f.due > hoje && f.due <= fim && f.total > 0){ pagar += f.total; itens.push({data:f.due, origem:'Cartão', desc:`Fatura ${nameOf('Contas', f.contaId)} · ${ymBR(f.ref)}`, valor:f.total, dir:'Pagar'}); } });
   return {pagar, receber, itens: itens.sort((a,b) => String(a.data).localeCompare(String(b.data)))};
+}
+/* dinheiro nas contas numa data: último saldo informado até ela + entradas − saídas lançadas desde então */
+function caixaEm(E){
+  const ds = datasSaldo().filter(d => d <= E); if (!ds.length) return 0;
+  const b = ds[ds.length-1], m = movimentoCaixa(b, E);
+  return saldoTotalEm(b) + m.entrou - m.saiu;
 }
 function caixaMes(ym){
   const ini = `${ym}-01`, fim = fimMes(ym), hoje = todayISO(), ds = datasSaldo();
@@ -737,6 +746,108 @@ function informarSaldos(){
   };
 }
 
+/* ======================================================================
+   PREVISÃO: fluxo mês a mês (entra, sai, sobra/falta) e patrimônio futuro
+   ====================================================================== */
+function mediaVariaveis(){
+  // gastos que não são conta fixa, acordo, financiamento nem parcela: média dos 3 últimos meses fechados
+  const meses = [1,2,3].map(k => addMonthsYM(curYM(), -k));
+  const tot = meses.map(ym => DB.Lancamentos.filter(l => l.tipo === 'Despesa' && competenciaDe(l) === ym && !['Recorrente','Acordo','Financiamento'].includes(l.origem) && !(num(l.parcelaTotal) > 1)).reduce((s,l) => s + num(l.valor), 0));
+  const com = tot.filter(v => v > 0);
+  return com.length ? com.reduce((a,b) => a+b, 0) / com.length : 0;
+}
+function recAtivaEm(r, ym){ const ini = String(r.inicio||'').slice(0,7), fim = String(r.fim||'').slice(0,7); return isOn(r) && (!ini || ym >= ini) && (!fim || ym <= fim); }
+/* um mês da previsão. Mês atual: só o que ainda falta (o já pago está no saldo de hoje). */
+function fluxoPrevMes(ym, varMedia){
+  const atual = ym === curYM(), hoje = todayISO();
+  const L = []; const add = (grupo, dir, desc, valor, data) => { if (Math.abs(valor) >= 0.005) L.push({grupo, dir, desc, valor, data}); };
+  // lançamentos da competência (previstos; no futuro também os já pagos adiantado)
+  DB.Lancamentos.forEach(l => {
+    if (l.tipo === 'Transferência' || competenciaDe(l) !== ym) return;
+    if (atual && l.status !== 'Previsto') return;
+    const g = l.origem === 'Recorrente' ? 'Contas fixas' : isCard(l.contaId) ? 'Cartão (parcelas já lançadas)' : l.tipo === 'Investimento' ? 'Pagamentos de bens' : 'Outros previstos';
+    add(g, l.tipo === 'Receita' ? 'in' : 'out', l.descricao, num(l.valor), l.data);
+  });
+  // contas fixas ainda sem lançamento nesse mês: valor estimado
+  DB.Recorrentes.forEach(r => { if (!recAtivaEm(r, ym) || byId('Lancamentos', recId(r.id, ym))) return; if (atual && recData(r, ym) < hoje) return;
+    add('Contas fixas', r.tipo === 'Receita' ? 'in' : 'out', r.descricao + ' (estimado)', num(r.valor), recData(r, ym)); });
+  // parcelas em aberto de acordos e financiamentos (no mês atual inclui as atrasadas)
+  const noMes = v => v && (atual ? v.slice(0,7) <= ym : v.slice(0,7) === ym);
+  DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => acordoParcelas(a.id).forEach(p => { if (p.status === 'Pago' || !noMes(p.vencimento)) return;
+    add(a.direcao === 'Receber' ? 'Acordos a receber' : 'Acordos a pagar', a.direcao === 'Receber' ? 'in' : 'out', `${a.pessoa} · ${p.numero}/${a.nParcelas}`, num(p.valor), p.vencimento); }));
+  DB.Dividas.filter(d => d.status !== 'Quitada').forEach(d => dividaParcelas(d.id).forEach(p => { if (p.status === 'Pago' || !noMes(p.vencimento)) return;
+    add('Financiamentos', 'out', `${d.nome} · ${p.numero}/${d.nParcelas}`, num(p.valorParcela) + num(p.outros), p.vencimento); }));
+  // gastos do dia a dia (mercado, combustível…) pela média
+  if (varMedia){
+    let v = varMedia;
+    if (atual){ const ja = DB.Lancamentos.filter(l => l.tipo === 'Despesa' && competenciaDe(l) === ym && !['Recorrente','Acordo','Financiamento'].includes(l.origem) && !(num(l.parcelaTotal) > 1)).reduce((s,l) => s + num(l.valor), 0); v = Math.max(0, varMedia - ja); }
+    add('Gastos variáveis (média)', 'out', 'média dos 3 últimos meses', v, '');
+  }
+  const ent = L.filter(x => x.dir === 'in').reduce((s,x) => s + x.valor, 0), sai = L.filter(x => x.dir === 'out').reduce((s,x) => s + x.valor, 0);
+  return {ym, L, ent, sai, res: ent - sai};
+}
+function previsao(n, comVar){
+  const vm = comVar ? mediaVariaveis() : 0;
+  const meses = Array.from({length:n}, (_,k) => addMonthsYM(curYM(), k));
+  const hoje = todayISO(), temSaldo = datasSaldo().some(d => d <= hoje);
+  let caixa = caixaEm(hoje);
+  const fl = meses.map(ym => { const f = fluxoPrevMes(ym, vm); caixa += f.res; f.caixaFim = caixa; return f; });
+  // patrimônio no fim de cada mês, supondo que as parcelas previstas sejam pagas em dia
+  const pat = fl.map(f => {
+    const E = fimMes(f.ym);
+    const bens = DB.Ativos.filter(isOn).reduce((s,a) => s + (inicioBem(a) <= E ? ativoValor(a, E) : 0), 0);
+    let fin = 0, pagar = 0, receber = 0;
+    DB.Dividas.filter(d => d.status !== 'Quitada').forEach(d => { const am = dividaParcelas(d.id).filter(p => p.status === 'Pago' || String(p.vencimento) <= E).reduce((s,p) => s + num(p.amortizacao) + num(p.amortizacaoExtra), 0); fin += Math.max(num(d.valorFinanciado) - am, 0); });
+    DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => { const ab = acordoParcelas(a.id).filter(p => p.status !== 'Pago' && String(p.vencimento) > E).reduce((s,p) => s + num(p.valor), 0); if (a.direcao === 'Receber'){ if (!receberViraBem(a)) receber += ab; } else pagar += ab; });
+    const cartao = DB.Lancamentos.filter(l => l.status === 'Previsto' && isCard(l.contaId) && String(l.faturaRef||'') > f.ym).reduce((s,l) => s + num(l.valor), 0);
+    const dividas = fin + pagar + cartao;
+    return {bens, caixa: f.caixaFim, receber, dividas, liquido: bens + f.caixaFim + receber - dividas};
+  });
+  return {meses, fl, pat, vm, temSaldo, caixaHoje: caixaEm(hoje)};
+}
+function vPrev(){
+  const n = S.prevMeses || 12, comVar = S.prevVar !== false;
+  const P = previsao(n, comVar), labels = P.meses.map(ymBR);
+  const grupos = ['Contas fixas','Acordos a receber','Outros previstos','Cartão (parcelas já lançadas)','Financiamentos','Acordos a pagar','Pagamentos de bens','Gastos variáveis (média)'];
+  const soma = (f, g, dir) => f.L.filter(x => x.grupo === g && x.dir === dir).reduce((s,x) => s + x.valor, 0);
+  const linhas = [];
+  grupos.forEach(g => ['in','out'].forEach(dir => { const vals = P.fl.map(f => soma(f, g, dir)); if (vals.some(v => v)) linhas.push({g, dir, vals}); }));
+  const minCaixa = Math.min(...P.fl.map(f => f.caixaFim)), mesMin = P.fl.find(f => f.caixaFim === minCaixa);
+  const negativos = P.fl.filter(f => f.caixaFim < 0);
+  const sel = `<div class="seg">${[6,12,24].map(m => `<button class="${n===m?'on':''}" onclick="S.prevMeses=${m};render()">${m} meses</button>`).join('')}</div>`;
+  const cell = v => v ? brl(v) : '<span class="muted">—</span>';
+  return `
+  <div class="row" style="margin-bottom:14px"><div><h1>Previsão</h1><p class="sub" style="margin:0">Quanto entra, quanto sai e quanto sobra ou falta em cada mês, e como o patrimônio evolui se tudo for pago em dia.</p></div><div class="sp"></div>${sel}</div>
+  <div class="row small" style="margin:-4px 0 12px;gap:16px">
+    <label><input type="checkbox" ${comVar?'checked':''} onchange="S.prevVar=this.checked;render()"> incluir gastos variáveis pela média dos 3 últimos meses (${brl(mediaVariaveis())}/mês)</label>
+    ${P.temSaldo ? `<span class="muted">Começa do saldo em conta de hoje: <b>${brl(P.caixaHoje)}</b></span>` : `<span class="alerta" style="margin:0;padding:4px 10px">Sem saldo das contas informado: a previsão começa do zero. Informe no Painel → Caixa.</span>`}
+  </div>
+  ${negativos.length ? `<div class="alerta" style="margin-bottom:14px">⚠ O dinheiro em conta fica negativo em ${negativos.map(f => ymBR(f.ym)).join(', ')}. Pior mês: ${ymBR(mesMin.ym)}, faltando ${brl(-minCaixa)}.</div>` : ''}
+  <div class="grid g2">
+    <div class="card"><h2>Entradas e saídas previstas</h2>${columnChart('chPrevFl', labels, [{name:'Entra', color:COR.s1, values:P.fl.map(f => f.ent)}, {name:'Sai', color:COR.s2, values:P.fl.map(f => f.sai)}], [{name:'Sobra / falta no mês', values:P.fl.map(f => f.res)}, {name:'Dinheiro em conta no fim do mês', values:P.fl.map(f => f.caixaFim)}])}
+      <p class="small muted">Mês atual: só o que ainda falta entrar e sair.</p></div>
+    <div class="card"><h2>Dinheiro em conta no fim de cada mês</h2>${columnChart('chPrevCx', labels, [{name:'Saldo previsto', color:COR.s1, values:P.fl.map(f => f.caixaFim)}])}
+      <p class="small muted">Saldo de hoje + o que sobra (ou falta) a cada mês.</p></div>
+  </div>
+  <div class="card" style="margin-top:14px"><h2>Patrimônio previsto</h2>${(CH_W = 1240, '')}${lineChart('chPrevPat', labels, [{name:'Patrimônio líquido', color:COR.s2, values:P.pat.map(p => p.liquido)}, {name:'Dívidas', color:COR.s1, values:P.pat.map(p => p.dividas)}], [{name:'Bens e investimentos', values:P.pat.map(p => p.bens)}, {name:'Dinheiro em conta', values:P.pat.map(p => p.caixa)}, {name:'A receber', values:P.pat.map(p => p.receber)}])}${(CH_W = 640, '')}
+    <p class="small muted">Supõe todas as parcelas pagas em dia: as dívidas caem a cada parcela e os bens comprados a prazo (como o Sítio 2) passam a ser teus. Valor dos bens mantido pela última avaliação (índices futuros ainda não existem; a % manual é aplicada).</p></div>
+  <div class="card" style="margin-top:14px"><h2>Mês a mês</h2>
+    <div class="tbl" style="overflow-x:auto"><table class="prevtab"><thead><tr><th></th>${labels.map(l => `<th class="n">${esc(curto(l))}</th>`).join('')}</tr></thead><tbody>
+      <tr class="sec"><td colspan="${n+1}">Entra</td></tr>
+      ${linhas.filter(x => x.dir==='in').map(x => `<tr><td>${esc(x.g)}</td>${x.vals.map(v => `<td class="n">${cell(v)}</td>`).join('')}</tr>`).join('') || `<tr><td class="muted">nada previsto</td>${P.fl.map(() => '<td></td>').join('')}</tr>`}
+      <tr class="tot"><td>Total que entra</td>${P.fl.map(f => `<td class="n pos">${brl(f.ent)}</td>`).join('')}</tr>
+      <tr class="sec"><td colspan="${n+1}">Sai</td></tr>
+      ${linhas.filter(x => x.dir==='out').map(x => `<tr><td>${esc(x.g)}</td>${x.vals.map(v => `<td class="n">${cell(v)}</td>`).join('')}</tr>`).join('')}
+      <tr class="tot"><td>Total que sai</td>${P.fl.map(f => `<td class="n neg">${brl(f.sai)}</td>`).join('')}</tr>
+      <tr class="tot big"><td>Sobra / falta no mês</td>${P.fl.map(f => `<td class="n ${f.res>=0?'pos':'neg'}">${brl(f.res)}</td>`).join('')}</tr>
+      <tr class="tot"><td>Dinheiro em conta no fim do mês</td>${P.fl.map(f => `<td class="n ${f.caixaFim>=0?'':'neg'}">${brl(f.caixaFim)}</td>`).join('')}</tr>
+      <tr class="tot"><td>Patrimônio líquido</td>${P.pat.map(p => `<td class="n">${brl(p.liquido)}</td>`).join('')}</tr>
+    </tbody></table></div>
+    <details class="ctab" style="margin-top:10px"><summary>ver cada item previsto</summary>${P.fl.map(f => `<h3 style="margin:12px 0 4px">${ymBR(f.ym)}</h3><table><tbody>${f.L.sort((a,b) => String(a.data).localeCompare(String(b.data))).map(x => `<tr><td style="width:90px">${x.data?dBR(x.data):''}</td><td>${esc(x.desc)}<div class="small muted">${esc(x.grupo)}</div></td><td class="n ${x.dir==='in'?'pos':'neg'}">${x.dir==='in'?'+':'−'} ${brl(x.valor)}</td></tr>`).join('') || '<tr><td class="muted">nada previsto</td></tr>'}</tbody></table>`).join('')}</details>
+    <p class="small muted">Contas fixas sem previsão gerada usam o valor estimado. Cadastre salário e contas em <a href="#" onclick="go('rec');return false">Contas fixas</a> para a previsão ficar completa.</p>
+  </div>`;
+}
+
 /* ---------- histórico mensal (para os gráficos) ---------- */
 const fimMes = ym => { const [y,m] = ym.split('-').map(Number); return `${ym}-${pad(new Date(y, m, 0).getDate())}`; };
 function mesesAte(ym, n){ const out = []; let [y,m] = ym.split('-').map(Number); for (let k = 0; k < n; k++){ out.unshift(`${y}-${pad(m)}`); m--; if (m < 1){ m = 12; y--; } } return out; }
@@ -768,7 +879,8 @@ function patrimonioEm(E){
     if (a.direcao === 'Receber'){ if (!receberViraBem(a)) receber += ab; } else pagar += ab;
   });
   const dividas = fin + pagar;
-  return {bens, dividas, receber, liquido: bens + receber - dividas};
+  const caixa = caixaEm(E);
+  return {bens, caixa, dividas, receber, liquido: bens + caixa + receber - dividas};
 }
 function fluxoMes(ym){
   const ls = DB.Lancamentos.filter(l => competenciaDe(l) === ym);
@@ -778,7 +890,7 @@ function fluxoMes(ym){
 
 /* ---------- gráficos em SVG (sem bibliotecas) ---------- */
 const CH = {};          // dados de cada gráfico, para o tooltip
-const CH_W = 640, CH_H = 230, CH_P = {l:64, r:16, t:12, b:28};
+let CH_W = 640; const CH_H = 230, CH_P = {l:64, r:16, t:12, b:28};
 const curto = l => String(l).replace(/\/(\d{2})(\d{2})$/, '/$2');   // "out/2026" → "out/26"
 const kfmt = v => { const a = Math.abs(v); return (v < 0 ? '−' : '') + (a >= 1e6 ? (a/1e6).toLocaleString('pt-BR',{maximumFractionDigits:1}) + ' mi' : a >= 1e3 ? Math.round(a/1e3).toLocaleString('pt-BR') + ' mil' : Math.round(a).toLocaleString('pt-BR')); };
 function niceScale(min, max){
@@ -804,7 +916,7 @@ function lineChart(id, labels, series, extra){
   const sc = niceScale(Math.min(0, ...all), Math.max(...all));
   const iw = CH_W - CH_P.l - CH_P.r, ih = CH_H - CH_P.t - CH_P.b;
   const x = i => CH_P.l + iw*(i+0.5)/labels.length, y = v => CH_P.t + ih*(1 - (v - sc.lo)/(sc.hi - sc.lo));
-  CH[id] = {labels, series, extra, x, kind:'line'};
+  CH[id] = {labels, series, extra, x, kind:'line', W: CH_W};
   const paths = series.map(s => `<path d="${s.values.map((v,i) => (i?'L':'M') + x(i).toFixed(1) + ' ' + y(v).toFixed(1)).join(' ')}" fill="none" stroke="${s.color}" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"/>`
     + `<circle cx="${x(s.values.length-1)}" cy="${y(s.values[s.values.length-1])}" r="4" fill="${s.color}" stroke="#fff" stroke-width="2"/>`).join('');
   return `<div class="chart" data-ch="${id}">${legend(series)}<svg viewBox="0 0 ${CH_W} ${CH_H}" preserveAspectRatio="none" onpointermove="chHover(event,'${id}')" onpointerleave="chOut('${id}')">${chartFrame(id, labels, sc.ticks, y)}<line class="cx-h" x1="0" x2="0" y1="${CH_P.t}" y2="${CH_H-CH_P.b}" visibility="hidden"/>${paths}<g class="dots"></g><rect x="${CH_P.l}" y="0" width="${iw}" height="${CH_H}" fill="transparent"/></svg><div class="ctip" hidden></div>${tableView(labels, series, extra)}</div>`;
@@ -815,7 +927,7 @@ function columnChart(id, labels, series, extra){
   const iw = CH_W - CH_P.l - CH_P.r, ih = CH_H - CH_P.t - CH_P.b;
   const y = v => CH_P.t + ih*(1 - (v - sc.lo)/(sc.hi - sc.lo));
   const band = iw / labels.length, bw = Math.min(16, (band*0.7 - 2) / series.length);
-  CH[id] = {labels, series, extra, x: i => CH_P.l + band*(i+0.5), kind:'col'};
+  CH[id] = {labels, series, extra, x: i => CH_P.l + band*(i+0.5), kind:'col', W: CH_W};
   const r = 3, bars = labels.map((_, i) => series.map((s, k) => {
     const v = s.values[i]; if (!v) return '';
     const x0 = CH_P.l + band*(i+0.5) - (series.length*bw + (series.length-1)*2)/2 + k*(bw+2), top = y(Math.max(v,0)), bot = y(Math.min(v,0)), h = Math.max(bot - top, 1);
@@ -827,7 +939,7 @@ function columnChart(id, labels, series, extra){
   return `<div class="chart" data-ch="${id}">${legend(series)}<svg viewBox="0 0 ${CH_W} ${CH_H}" preserveAspectRatio="none" onpointermove="chHover(event,'${id}')" onpointerleave="chOut('${id}')">${chartFrame(id, labels, sc.ticks, y)}<rect class="cband" x="0" y="${CH_P.t}" width="${band}" height="${ih}" visibility="hidden"/>${bars}<rect x="${CH_P.l}" y="0" width="${iw}" height="${CH_H}" fill="transparent"/></svg><div class="ctip" hidden></div>${tableView(labels, series, extra)}</div>`;
 }
 function chHover(ev, id){
-  const c = CH[id]; if (!c) return;
+  const c = CH[id]; if (!c) return; const CH_W = c.W;
   const svg = ev.currentTarget, box = svg.getBoundingClientRect();
   const sx = (ev.clientX - box.left) / box.width * CH_W;
   const iw = CH_W - CH_P.l - CH_P.r, n = c.labels.length;
@@ -871,8 +983,8 @@ function graficosPainel(){
   <div class="row" style="margin-top:18px"><h2 style="margin:0">Evolução</h2><div class="sp"></div>${sel}</div>
   <div class="grid g2" style="margin-top:10px">
     <div class="card"><h2>Patrimônio no fim de cada mês</h2>
-      ${lineChart('chPatr', labels, [{name:'Bens e investimentos', color:COR.s1, values: pts.map(p => p.bens)}, {name:'Patrimônio líquido', color:COR.s2, values: pts.map(p => p.liquido)}], [{name:'Dívidas', values: pts.map(p => p.dividas)}, {name:'A receber', values: pts.map(p => p.receber)}])}
-      <p class="small muted">Líquido = bens + a receber − dívidas (financiamentos e acordos). Não inclui faturas futuras do cartão.</p></div>
+      ${lineChart('chPatr', labels, [{name:'Bens e investimentos', color:COR.s1, values: pts.map(p => p.bens)}, {name:'Patrimônio líquido', color:COR.s2, values: pts.map(p => p.liquido)}], [{name:'Dinheiro em conta', values: pts.map(p => p.caixa)}, {name:'Dívidas', values: pts.map(p => p.dividas)}, {name:'A receber', values: pts.map(p => p.receber)}])}
+      <p class="small muted">Líquido = bens + dinheiro em conta + a receber − dívidas (financiamentos e acordos). Não inclui faturas futuras do cartão. Para o futuro, veja <a href="#" onclick="go('prev');return false">Previsão</a>.</p></div>
     <div class="card"><h2>Receitas e despesas por mês</h2>
       ${columnChart('chFluxo', labels, [{name:'Receitas', color:COR.s1, values: fl.map(f => f.rec)}, {name:'Despesas', color:COR.s2, values: fl.map(f => f.desp)}], [{name:'Pago em bens', values: fl.map(f => f.inv)}, {name:'Saldo', values: fl.map(f => f.rec - f.desp - f.inv)}])}
       <p class="small muted">Por competência. Pagamentos de bens ficam fora das despesas (aparecem no detalhe).</p></div>
@@ -900,7 +1012,7 @@ function vPainel(){
   <div class="row" style="margin-bottom:16px"><div><h1>Painel</h1><p class="sub" style="margin:0">Competência ${ymBR(S.mes)}</p></div><div class="sp"></div>
     <button onclick="novoLanc('Despesa')">+ Despesa</button><button onclick="novoLanc('Receita')">+ Receita</button><button onclick="novoLanc('Investimento')">+ Gasto em bem</button><button class="pri" onclick="go('fatura')">Importar fatura</button></div>
   <div class="grid g4">
-    <div class="card tile hero"><div class="lbl">Patrimônio líquido</div><div class="val">${brl(p.liquido)}</div><div class="hint">bens + a receber − dívidas</div></div>
+    <div class="card tile hero"><div class="lbl">Patrimônio líquido</div><div class="val">${brl(p.liquido)}</div><div class="hint">bens + dinheiro em conta${p.caixa?' ('+brl(p.caixa)+')':''} + a receber − dívidas</div></div>
     <div class="card tile"><div class="lbl">Bens e investimentos</div><div class="val">${brl(p.ativos)}</div><div class="hint">${DB.Ativos.filter(isOn).length} itens</div></div>
     <div class="card tile"><div class="lbl">Endividamento</div><div class="val neg">${brl(p.dividas)}</div><div class="hint">financ. ${brl(p.fin)} · acordos ${brl(p.acPagar)} · cartão futuro ${brl(p.cartaoFuturo)}</div></div>
     <div class="card tile"><div class="lbl">A receber</div><div class="val pos">${brl(p.acReceber)}</div><div class="hint">acordos em aberto</div></div>
