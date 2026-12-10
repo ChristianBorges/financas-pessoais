@@ -21,7 +21,8 @@ const SCHEMA = {
   Contas: ['id', 'nome', 'tipo', 'diaFechamento', 'diaVencimento', 'limite', 'ativo', 'obs'],
   Lancamentos: ['id', 'data', 'competencia', 'tipo', 'descricao', 'valor', 'categoriaId', 'centroCustoId',
     'contaId', 'faturaRef', 'parcelaAtual', 'parcelaTotal', 'grupoParcela', 'status', 'origem', 'refId',
-    'obs', 'criadoEm', 'criadoPor', 'alteradoPor', 'ativoId', 'aporteTipo'],
+    'obs', 'criadoEm', 'criadoPor', 'alteradoPor', 'ativoId', 'aporteTipo', 'valorPrevisto'],
+  Recorrentes: ['id', 'descricao', 'tipo', 'valor', 'dia', 'categoriaId', 'centroCustoId', 'contaId', 'inicio', 'fim', 'ativo', 'obs'],
   Ativos: ['id', 'nome', 'tipo', 'centroCustoId', 'local', 'dataAquisicao', 'valorInvestido', 'valorAtual',
     'dataAvaliacao', 'ativo', 'obs', 'taxaMensal', 'indice', 'indicePct', 'taxaExtraAno'],
   Indices: ['id', 'indice', 'mes', 'valor'],
@@ -41,7 +42,7 @@ const SCHEMA = {
 const NUMERIC = ['valor', 'parcelaAtual', 'parcelaTotal', 'valorInvestido', 'valorAtual', 'saldo', 'aporte',
   'resgate', 'rendimento', 'valorFinanciado', 'taxaMensal', 'nParcelas', 'numero', 'valorParcela',
   'amortizacao', 'juros', 'outros', 'saldoDevedor', 'valorPago', 'amortizacaoExtra', 'valorTotal',
-  'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'diaFechamento', 'diaVencimento', 'limite', 'indicePct', 'taxaExtraAno'];
+  'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'diaFechamento', 'diaVencimento', 'limite', 'indicePct', 'taxaExtraAno', 'valorPrevisto', 'dia'];
 
 // Índices de correção: variação % mensal, buscada no Banco Central (SGS) uma vez por dia.
 const INDICES_SGS = { 'IPCA': 433, 'INPC': 188, 'IGP-M': 189, 'IGP-DI': 190, 'INCC-DI': 192, 'INCC-M': 7456, 'CDI': 4391, 'Selic': 4390 };
@@ -278,7 +279,7 @@ function toCell_(key, v) {
 
 function fromCell_(key, v) {
   if (v instanceof Date) {
-    return Utilities.formatDate(v, Session.getScriptTimeZone(), key === 'competencia' || key === 'faturaRef' || key === 'mes' ? 'yyyy-MM' : 'yyyy-MM-dd');
+    return Utilities.formatDate(v, Session.getScriptTimeZone(), key === 'competencia' || key === 'faturaRef' || key === 'mes' || key === 'inicio' || key === 'fim' ? 'yyyy-MM' : 'yyyy-MM-dd');
   }
   return v;
 }
