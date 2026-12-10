@@ -21,7 +21,7 @@ const SCHEMA = {
   Contas: ['id', 'nome', 'tipo', 'diaFechamento', 'diaVencimento', 'limite', 'ativo', 'obs'],
   Lancamentos: ['id', 'data', 'competencia', 'tipo', 'descricao', 'valor', 'categoriaId', 'centroCustoId',
     'contaId', 'faturaRef', 'parcelaAtual', 'parcelaTotal', 'grupoParcela', 'status', 'origem', 'refId',
-    'obs', 'criadoEm', 'criadoPor', 'alteradoPor'],
+    'obs', 'criadoEm', 'criadoPor', 'alteradoPor', 'ativoId'],
   Ativos: ['id', 'nome', 'tipo', 'centroCustoId', 'local', 'dataAquisicao', 'valorInvestido', 'valorAtual',
     'dataAvaliacao', 'ativo', 'obs'],
   Rendimentos: ['id', 'ativoId', 'mes', 'saldo', 'aporte', 'resgate', 'rendimento', 'obs'],
@@ -30,7 +30,7 @@ const SCHEMA = {
   DividaParcelas: ['id', 'dividaId', 'numero', 'vencimento', 'valorParcela', 'amortizacao', 'juros', 'outros',
     'saldoDevedor', 'status', 'dataPagamento', 'valorPago', 'amortizacaoExtra', 'obs'],
   Acordos: ['id', 'pessoa', 'direcao', 'descricao', 'valorTotal', 'nParcelas', 'dataPrimeira', 'periodicidade',
-    'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'correcao', 'centroCustoId', 'status', 'obs'],
+    'jurosAcordoMes', 'multaPct', 'jurosMoraMes', 'correcao', 'centroCustoId', 'status', 'obs', 'ativoId'],
   AcordoParcelas: ['id', 'acordoId', 'numero', 'vencimento', 'valor', 'status', 'dataPagamento', 'valorPago', 'obs'],
   Usuarios: ['id', 'email', 'nome', 'ativo']
 };
@@ -196,10 +196,18 @@ function seedDefaults_() {
 
 // ---------------------------------------------------------------- Leitura/gravação
 
+const COLS_OK_ = {};
 function sheet_(name) {
   if (!SCHEMA[name]) throw new Error('Tabela desconhecida: ' + name);
   let sh = ss_().getSheetByName(PREFIX + name);
   if (!sh) { setup(); sh = ss_().getSheetByName(PREFIX + name); }
+  if (!COLS_OK_[name]) {
+    // acrescenta no fim as colunas novas do SCHEMA que a aba ainda não tem
+    const head = headers_(sh);
+    const missing = SCHEMA[name].filter(function (c) { return head.indexOf(c) < 0; });
+    if (missing.length) sh.getRange(1, head.filter(String).length + 1, 1, missing.length).setValues([missing]).setFontWeight('bold');
+    COLS_OK_[name] = true;
+  }
   return sh;
 }
 
