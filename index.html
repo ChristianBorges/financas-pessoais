@@ -571,7 +571,8 @@ function patrimonio(){
   let acPagar = 0, acReceber = 0;
   DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => { const r = acordoResumo(a); if (a.direcao === 'Receber'){ if (!receberViraBem(a)) acReceber += r.aberto; } else acPagar += r.aberto; });
   const cartaoFuturo = DB.Lancamentos.filter(l => l.status === 'Previsto' && isCard(l.contaId)).reduce((s,l) => s + num(l.valor), 0);
-  const dividas = fin + acPagar + cartaoFuturo;
+  // parcelas futuras do cartão são gasto do mês a mês (entram na Previsão), não dívida
+  const dividas = fin + acPagar;
   const caixa = caixaEm(todayISO());
   return {ativos, caixa, fin, acPagar, acReceber, cartaoFuturo, dividas, liquido: ativos + caixa + acReceber - dividas};
 }
@@ -799,8 +800,7 @@ function previsao(n, comVar){
     let fin = 0, pagar = 0, receber = 0;
     DB.Dividas.filter(d => d.status !== 'Quitada').forEach(d => { const am = dividaParcelas(d.id).filter(p => p.status === 'Pago' || String(p.vencimento) <= E).reduce((s,p) => s + num(p.amortizacao) + num(p.amortizacaoExtra), 0); fin += Math.max(num(d.valorFinanciado) - am, 0); });
     DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => { const ab = acordoParcelas(a.id).filter(p => p.status !== 'Pago' && String(p.vencimento) > E).reduce((s,p) => s + num(p.valor), 0); if (a.direcao === 'Receber'){ if (!receberViraBem(a)) receber += ab; } else pagar += ab; });
-    const cartao = DB.Lancamentos.filter(l => l.status === 'Previsto' && isCard(l.contaId) && String(l.faturaRef||'') > f.ym).reduce((s,l) => s + num(l.valor), 0);
-    const dividas = fin + pagar + cartao;
+    const dividas = fin + pagar;
     return {bens, caixa: f.caixaFim, receber, dividas, liquido: bens + f.caixaFim + receber - dividas};
   });
   return {meses, fl, pat, vm, temSaldo, caixaHoje: caixaEm(hoje)};
@@ -1033,7 +1033,7 @@ function vPainel(){
   <div class="grid g4">
     <div class="card tile hero"><div class="lbl">Patrimônio líquido</div><div class="val">${brl(p.liquido)}</div><div class="hint">bens + dinheiro em conta${p.caixa?' ('+brl(p.caixa)+')':''} + a receber − dívidas</div></div>
     <div class="card tile"><div class="lbl">Bens e investimentos</div><div class="val">${brl(p.ativos)}</div><div class="hint">${DB.Ativos.filter(isOn).length} itens</div></div>
-    <div class="card tile"><div class="lbl">Endividamento</div><div class="val neg">${brl(p.dividas)}</div><div class="hint">financ. ${brl(p.fin)} · acordos ${brl(p.acPagar)} · cartão futuro ${brl(p.cartaoFuturo)}</div></div>
+    <div class="card tile"><div class="lbl">Endividamento</div><div class="val neg">${brl(p.dividas)}</div><div class="hint">financ. ${brl(p.fin)} · acordos ${brl(p.acPagar)}${p.cartaoFuturo ? ` · fora: cartão parcelado ${brl(p.cartaoFuturo)} (conta como gasto mensal na Previsão)` : ''}</div></div>
     <div class="card tile"><div class="lbl">A receber</div><div class="val pos">${brl(p.acReceber)}</div><div class="hint">acordos em aberto</div></div>
   </div>
   <div class="grid g4" style="margin-top:14px">
