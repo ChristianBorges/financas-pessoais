@@ -561,7 +561,7 @@ function vencimentos(){
   });
   Object.values(grp).forEach(g => out.push({data:cardDueDate(g.contaId, g.ref), origem:'Cartão', desc:`Fatura ${nameOf('Contas', g.contaId)} · ${ymBR(g.ref)}`, sub:`${g.n} parcela(s) já comprometida(s)`, valor:g.total, dir:'Pagar', ref:{t:'cartao', contaId:g.contaId, faturaRef:g.ref}}));
   DB.Dividas.filter(d => d.status !== 'Quitada').forEach(d => dividaParcelas(d.id).filter(p => p.status !== 'Pago').forEach(p => out.push({data:p.vencimento, origem:'Financiamento', desc:`${d.nome} · parcela ${p.numero}/${d.nParcelas}`, sub:`amortiza ${brl(p.amortizacao)} · juros ${brl(p.juros)}`, valor:num(p.valorParcela)+num(p.outros), dir:'Pagar', ref:{t:'DividaParcelas', id:p.id}})));
-  DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => acordoParcelas(a.id).filter(p => p.status !== 'Pago').forEach(p => { const va = valorAtualizado(p, a); out.push({data:p.vencimento, origem:'Acordo', desc:`${a.pessoa} · ${a.descricao||'acordo'} · ${p.numero}/${a.nParcelas}`, sub: va.dias ? `${va.dias} dias de atraso · multa ${brl(va.multa)} + juros ${brl(va.juros)}` : '', valor:va.total, dir:a.direcao, ref:{t:'AcordoParcelas', id:p.id}}); }));
+  DB.Acordos.filter(a => a.status !== 'Encerrado' && !receberViraBem(a)).forEach(a => acordoParcelas(a.id).filter(p => p.status !== 'Pago').forEach(p => { const va = valorAtualizado(p, a); out.push({data:p.vencimento, origem:'Acordo', desc:`${a.pessoa} · ${a.descricao||'acordo'} · ${p.numero}/${a.nParcelas}`, sub: va.dias ? `${va.dias} dias de atraso · multa ${brl(va.multa)} + juros ${brl(va.juros)}` : '', valor:va.total, dir:a.direcao, ref:{t:'AcordoParcelas', id:p.id}}); }));
   out.forEach(o => o.late = o.data && o.data < hoje);
   return out.sort((a,b) => String(a.data).localeCompare(String(b.data)));
 }
@@ -773,7 +773,7 @@ function fluxoPrevMes(ym, varMedia){
     add('Contas fixas', r.tipo === 'Receita' ? 'in' : 'out', r.descricao + ' (estimado)', num(r.valor), recData(r, ym)); });
   // parcelas em aberto de acordos e financiamentos (no mês atual inclui as atrasadas)
   const noMes = v => v && (atual ? v.slice(0,7) <= ym : v.slice(0,7) === ym);
-  DB.Acordos.filter(a => a.status !== 'Encerrado').forEach(a => acordoParcelas(a.id).forEach(p => { if (p.status === 'Pago' || !noMes(p.vencimento)) return;
+  DB.Acordos.filter(a => a.status !== 'Encerrado' && !receberViraBem(a)).forEach(a => acordoParcelas(a.id).forEach(p => { if (p.status === 'Pago' || !noMes(p.vencimento)) return;
     add(a.direcao === 'Receber' ? 'Acordos a receber' : 'Acordos a pagar', a.direcao === 'Receber' ? 'in' : 'out', `${a.pessoa} · ${p.numero}/${a.nParcelas}`, num(p.valor), p.vencimento); }));
   DB.Dividas.filter(d => d.status !== 'Quitada').forEach(d => dividaParcelas(d.id).forEach(p => { if (p.status === 'Pago' || !noMes(p.vencimento)) return;
     add('Financiamentos', 'out', `${d.nome} · ${p.numero}/${d.nParcelas}`, num(p.valorParcela) + num(p.outros), p.vencimento); }));
@@ -1933,14 +1933,14 @@ function pagarAcordo(pid, after){
   const p = byId('AcordoParcelas', pid), a = byId('Acordos', p.acordoId);
   const va = valorAtualizado(p, a);
   const rec = a.direcao === 'Receber';
-  formModal({title:`${rec?'Receber':'Pagar'} parcela ${p.numero}/${a.nParcelas} · ${a.pessoa}`, value:{dataPagamento:todayISO(), valorPago:va.total, gerar:true},
+  formModal({title:`${rec?'Receber':'Pagar'} parcela ${p.numero}/${a.nParcelas} · ${a.pessoa}`, value:{dataPagamento:todayISO(), valorPago:va.total, gerar:!receberViraBem(a)},
     extraHtml: va.dias ? `<p class="small" style="margin-top:12px">Atraso de <b>${va.dias} dias</b>: parcela ${brl(va.valor)} + multa ${brl(va.multa)} + juros ${brl(va.juros)} = <b>${brl(va.total)}</b>. O valor atualizado é recalculado pela data de hoje.</p>` : '',
     fields:[
       {k:'dataPagamento', l:'Data', t:'date', req:true},
       {k:'valorPago', l:`Valor ${rec?'recebido':'pago'} (R$)`, t:'money', req:true},
       {k:'contaId', l:'Conta', t:'kind', kind:'conta'},
       {k:'categoriaId', l:'Categoria', t:'kind', kind: rec?'catR':'catD'},
-      {k:'gerar', l:'Lançamento', t:'check', cl:`registrar como ${rec?'receita':'despesa'} em Lançamentos`, full:true},
+      {k:'gerar', l:'Lançamento', t:'check', cl: receberViraBem(a) ? 'registrar como receita em Lançamentos (não precisa: este acordo é um bem que já está no patrimônio, não entra dinheiro na conta)' : `registrar como ${rec?'receita':'despesa'} em Lançamentos`, full:true},
     ], onSave: async o => {
       const ops = [{table:'AcordoParcelas', save:[{id:pid, status:'Pago', dataPagamento:o.dataPagamento, valorPago:o.valorPago}]}];
       const baseL = {status:'Pago', data:o.dataPagamento, competencia:o.dataPagamento.slice(0,7), centroCustoId:a.centroCustoId, contaId:o.contaId, origem:'Acordo', refId:pid};
